@@ -264,10 +264,12 @@ object Tests extends Suite(m"LIRA tool tests"):
       val subcommands = scala.List
         (lira.Verify, lira.Harvest, lira.Jar, lira.Assign, lira.Diff, lira.Delta, lira.AtomsCmd,
          lira.Id, lira.Add, lira.Cache, lira.Pin, lira.Unpin, lira.Gc, lira.Fsck, lira.Install,
-         lira.Help, lira.Quit, lira.UpgradeCommand)
+         lira.Help, lira.Quit, lira.UpgradeCommand, lira.Serve, lira.Sync, lira.NodeCmd, lira.Key,
+         lira.Publish, lira.Fetch)
 
       val flags = scala.List[Flag](lira.Major, lira.Budget, lira.DeltaBlob, lira.Output, lira.Realm,
-        lira.Classpath, lira.Only, lira.Owner)
+        lira.Classpath, lira.Only, lira.Owner, lira.Config, lira.Operator, lira.To, lira.From,
+        lira.Writer)
 
       test(m"Every subcommand belongs to a command group"):
         subcommands.count(_.group.absent)
@@ -285,9 +287,9 @@ object Tests extends Suite(m"LIRA tool tests"):
         flags.map(_.name).toSet.intersect(subcommands.map(_.name).toSet).size
       . assert(_ == 0)
 
-      test(m"The three groups of design/tool.md §5 are all used"):
+      test(m"The three groups of design/tool.md §5, and the node's, are all used"):
         subcommands.flatMap(_.group.option).toSet.size
-      . assert(_ == 3)
+      . assert(_ == 4)
 
     // Deterministic byte patterns with enough structure to match against, and no reliance on any
     // compressor's behaviour beyond RFC 7932 validity.

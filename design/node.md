@@ -150,8 +150,9 @@ Configuration may name one `parent <url> <zone-id>`. A `GET` the node cannot ans
 asked of the parent; a hit is verified, **cached** (never published, §3) and served. Since the
 parent does the same with its own parent, the chain resolves recursively. Peers within a zone
 are never consulted on a miss: replication converges on its own, and a miss there is a 404.
-Publishing upward — re-putting an object into the parent zone with a writer key for it — is a
-later, small addition on the same routes.
+Publishing upward — putting an object into the parent zone with a writer key for it — is
+`lira publish` (§8), which targets the parent by default; republishing what a child zone already
+holds, as a set, is still to come.
 
 ## 8. Configuration, commands and process
 
@@ -177,6 +178,16 @@ Paths resolve against the file's directory; the admitted set lives beside it as 
 - `lira node admit <public-key-file> --operator <key-file>` / `lira node retire <fingerprint>
   --operator <key-file>` / `lira node ls` — the admitted set.
 - `lira key gen <file>` — a key pair (`<file>`, `<file>.pub`) for a node, operator or writer.
+- `lira publish <file> [--to <url>] [--writer <key-file>]` — put a file into a node's zone as one
+  `lira/1:blob` object and print its key. The node defaults to the configured parent and the
+  writer key to the node's own, which the receiving node must name as a `writer`. A 503 (§5) is
+  reported as a failure, with the key, since the node keeps the object.
+- `lira fetch <key> [--from <url>] [--out <file>]` — get one object by key, or by a blob's bare
+  hash, from the local store or else from a node (the parent by default); verify it, keep it in
+  the store, and write it to `--out` or print its store path.
+
+A published file is only bytes under a hash: a `.lira` file is not decomposed into its manifest,
+envelope and blobs, and nothing records a name for it. Both belong to the naming layer.
 
 `lira serve` runs inside the Ethereal daemon today and stops on the forwarded signal; because
 `lira quit` would also stop it, a plain entry point without Ethereal is the intended shape for
@@ -205,7 +216,8 @@ marked † were the non-recommended option, chosen deliberately.
 11. The trie covers the zone's published set only (§3).
 12. One model all the way down: a per-computer instance is a one-node zone (§1).
 13. A zone's identity is the id of its genesis admit record (§4).
-14. Delegation to the parent is a cached read path, implemented now; upward publishing later (§7).
+14. Delegation to the parent is a cached read path; upward publishing is `lira publish`, one
+    object at a time (§7, §8).
 
 ## 10. Open questions
 

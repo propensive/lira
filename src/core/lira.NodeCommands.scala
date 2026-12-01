@@ -212,3 +212,81 @@ private def sync(endpoint: Text, config: Optional[Text])(using cli: Cli): Exit =
   val fetched = node.pull(endpoint)
   Out.println(t"fetched $fetched objects from $endpoint; root ${node.trie.rootHex}")
   Exit.Ok
+
+// The node configuration, if this machine has one: `publish` and `fetch` are clients, and work
+// without it when their flags name the node and the key.
+private def settingsAt(path: Path on Linux): Optional[NodeConfig] raises Io.Error raises NodeError =
+  if path.existent() then NodeConfig.read(path) else Unset
+
+// A trailing slash on a node's URL would double the one the routes begin with.
+private def endpointOf(url: Text): Text = if url.ends(t"/") then url.keep(url.length - 1) else url
+
+// A key as it is printed, `lira/1:blob:<hex>`, or the bare hex of a blob, which is what a
+// published file is.
+private def objectKeyOf(text: Text): Optional[ObjectKey] =
+  if ObjectKey.validHex(text) then ObjectKey(ObjectKey.Domain.Blob, text) else ObjectKey.parse(text)
+
+// Publishes a file into a node's zone as one blob (design/node.md §8). The file is whatever
+// bytes it is — a `.lira` file is not decomposed here; that belongs with naming — and its key is
+// all that identifies it, so the key is what is printed.
+private def publishFile
+  ( file: Text, to: Optional[Text], writerFile: Optional[Text], config: Optional[Text] )
+  ( using cli: Cli )
+:   Exit = command:
+
+  given Stdio = cli.stdio
+  val settings = settingsAt(configPathOf(config))
+
+  val endpoint = endpointOf:
+    to.or(settings.let(_.parent).let(_(0))).lest:
+      NodeError(t"--to <url> is required: no parent zone is configured")
+
+  val keyFile = writerFile.let(clientPath(_)).or(settings.let(_.keyFile)).lest:
+    NodeError(t"--writer <key-file> is required: no node key is configured")
+
+  val writer = NodeKey.load(keyFile)
+  val data = clientPath(file).read[Data]
+  val key = ObjectKey.of(ObjectKey.Domain.Blob, data)
+  Store.default().putObject(key, data)
+
+  PeerClient.publish(endpoint, writer, key, data).lay(abort(NodeError(t"no answer from $endpoint"))):
+    reply =>
+      if reply.ok then
+        Out.println(key.text)
+        Exit.Ok
+      else if reply.status == 503 then
+        Out.println(key.text)
+        Out.println(t"lira: $endpoint holds the object, but a majority of its zone does not yet")
+        Exit.Fail(1)
+      else
+        abort(NodeError(t"$endpoint refused the object (${reply.status}): ${reply.text.s.trim.nn.tt}"))
+
+// Fetches one object by key into the local store (design/node.md §8), from the store itself if
+// it is already held, and writes it out if a file is named; otherwise its path in the store is
+// printed.
+private def fetchObject
+  ( hash: Text, from: Optional[Text], out: Optional[Text], config: Optional[Text] )
+  ( using cli: Cli )
+:   Exit = command:
+
+  given Stdio = cli.stdio
+  val key = objectKeyOf(hash).lest(NodeError(t"$hash is not an object key or a blob's hash"))
+  val store = Store.default()
+
+  val data = store.getObject(key).or:
+    val endpoint = endpointOf:
+      from.or(settingsAt(configPathOf(config)).let(_.parent).let(_(0))).lest:
+        NodeError(t"--from <url> is required: no parent zone is configured")
+
+    val fetched = PeerClient.fetch(endpoint, key).lest:
+      NodeError(t"$endpoint did not answer with ${key.text}")
+
+    store.putObject(key, fetched)
+    fetched
+
+  out.let(clientPath(_)).lay(Out.println(store.objectPath(key.domain.tier, key.hex).encode)):
+    target =>
+      Lines.write(target, data)
+      Out.println(t"wrote ${target.encode}")
+
+  Exit.Ok

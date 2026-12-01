@@ -300,6 +300,32 @@ object NodeTests extends Suite(m"LIRA node tests"):
 
         . assert(_ == a.node.trie.rootHex)
 
+      suite(m"Publish and fetch (design/node.md §8)"):
+        val (key, data) = blob(t"a shared file")
+
+        test(m"A file published to one node is fetched, verified, from another"):
+          val reply = PeerClient.publish(a.url, writer, key, data)
+          (status(reply), PeerClient.fetch(b.url, key).let(_.utf8))
+
+        . assert(_ == (201, t"a shared file"))
+
+        test(m"A publication by a stranger is refused"):
+          val (key, data) = blob(t"not shared")
+          (status(PeerClient.publish(a.url, stranger, key, data)), PeerClient.fetch(a.url, key).absent)
+
+        . assert(_ == (403, true))
+
+        test(m"An object the node lacks is not fetched"):
+          PeerClient.fetch(a.url, blob(t"never published")(0)).absent
+        . assert(identity)
+
+        test(m"An answer that does not hash to the key is not accepted"):
+          val other = ObjectKey(ObjectKey.Domain.Derivative, key.hex)
+          c.node.cache(ObjectKey.of(ObjectKey.Domain.Derivative, data), data)
+          PeerClient.fetch(c.url, other).absent
+
+        . assert(identity)
+
       suite(m"Delegation to a parent zone (design/node.md §7)"):
         val child = new Member(tempStore(), NodeKey.generate(), freePort())
         val childOperator = NodeKey.generate()
@@ -319,6 +345,12 @@ object NodeTests extends Suite(m"LIRA node tests"):
           (status, child.node.store.hasObject(key1), child.node.trie.contains(key1))
 
         . assert(_ == (200, true, false))
+
+        test(m"A fetch from the child resolves through its parent"):
+          val (key, data) = blob(t"a shared file")
+          PeerClient.fetch(child.url, key).let(_.length)
+
+        . assert(_ == blob(t"a shared file")(1).length)
 
         test(m"What the parent lacks is not found"):
           val (key, _) = blob(t"nowhere")
