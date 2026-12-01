@@ -210,6 +210,9 @@ project a lira
     error 2 store-error
       summary  A store object failed re-verification, or an operation addressed an absent object
       source src/core/lira.Store.scala
+    error 3 node-error
+      summary  A node's configuration, key or admitted set was unusable, or its listener failed
+      source src/core/lira.NodeConfig.scala
 
   subdivision 9 launcher
 

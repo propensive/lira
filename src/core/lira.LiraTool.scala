@@ -61,6 +61,9 @@ val StoreCommands =
 
 val Housekeeping = CommandGroup("Housekeeping", "The daemon and the shell it runs in")
 
+val NodeGroup =
+  CommandGroup("Node commands", "Serving the store to a zone and replicating it (design/node.md)")
+
 val Verify = Subcommand("verify", "verify a .lira file (install grade)", group = Artifacts)
 
 val Harvest =
@@ -110,6 +113,11 @@ val Fsck =
   Subcommand
    ("fsck", "re-verify every store object; quarantine mismatches", group = StoreCommands)
 
+val Serve = Subcommand("serve", "run this machine as a node of its zone", group = NodeGroup)
+val Sync = Subcommand("sync", "fetch what a peer has published that this store lacks", group = NodeGroup)
+val NodeCmd = Subcommand("node", "manage the zone's admitted set (admit/retire/ls)", group = NodeGroup)
+val Key = Subcommand("key", "generate a node, operator or writer key (gen)", group = NodeGroup)
+
 val Install =
   Subcommand("install", "install tab-completions into the shell", group = Housekeeping)
 
@@ -133,10 +141,12 @@ val Realm = Flag[Text]("realm", false, Nil, "the realm to atomize a bare artifac
 val Classpath = Flag[Text]("classpath", false, Nil, "dependency classpath for membership keying")
 val Only = Flag[Text]("discipline", false, Nil, "restrict the listing to one discipline")
 val Owner = Flag[Text]("owner", false, Nil, "restrict the listing to keys with this prefix")
+val Config = Flag[Text]("config", false, Nil, "the node configuration file (default ~/.config/lira/node.tel)")
+val Operator = Flag[Text]("operator", false, Nil, "the operator key file that signs an admission record")
 
 // Every flag lira declares that takes a value, and takes exactly one.
 private val valueFlags: scala.List[Flag] =
-  scala.List(Budget, DeltaBlob, Output, Realm, Classpath, Only, Owner)
+  scala.List(Budget, DeltaBlob, Output, Realm, Classpath, Only, Owner, Config, Operator)
 
 // The POSIX interpreter's own reading of the commandline. `arguments` is the raw list, flags and
 // all, so a command matching an exact arity would fail the moment a flag appeared among them;
@@ -299,6 +309,21 @@ object LiraTool uses parasite.threads, surveillance.Watcher:
         case Harvest() :: kind :: Pathname(out) :: rest =>
           execute(harvest(kind(), out, rest.map(_())))
 
+        case Serve() :: _ =>
+          val config = flagText(Config, t"file")
+          execute(serveNode(config))
+
+        case Sync() :: endpoint :: Nil =>
+          val config = flagText(Config, t"file")
+          execute(sync(endpoint(), config))
+
+        case NodeCmd() :: rest =>
+          val config = flagText(Config, t"file")
+          val operator = flagText(Operator, t"key-file")
+          execute(nodeCommand(rest.map(_()), operator, config))
+
+        case Key() :: gen :: Pathname(file) :: Nil if gen() == t"gen" => execute(keyGen(file.encode))
+
         case Install() :: _           => execute(installCompletions())
         case Help() :: _              => execute(usage(usageHelp(), Exit.Ok))
         case Quit() :: _              => execute(quit())
@@ -361,6 +386,11 @@ private def usage(help: Optional[Help], exit: Exit)(using cli: Cli): Exit =
   Out.println(t"                           sources; `dts` and `wit` take a module name first,")
   Out.println(t"                           then one source per release, in succession order")
   Out.println(t"  cache                    add|ls|rm|path; pin and unpin take a hash prefix")
+  Out.println(t"  serve                    nothing; --config names the node file (design/node.md §8)")
+  Out.println(t"  sync                     a peer's URL, e.g. http://host:7471")
+  Out.println(t"  node                     admit <public-key-file>|retire <fingerprint>|ls; admit and")
+  Out.println(t"                           retire take --operator <key-file>")
+  Out.println(t"  key                      gen <file>; writes <file> and <file>.pub")
   Out.println(t"")
   Out.println(t"A `+<tag>` argument to `harvest` sanctions that release as a major — a removal")
   Out.println(t"in the vendor's history — beginning a fresh lineage.")
@@ -416,7 +446,7 @@ private def installCompletions()(using cli: Cli, service: Resident)
 private def command(using cli: Cli)
     ( block: (Tactic[Lira.Error], Tactic[StoreError], Tactic[DeltaError], Tactic[Io.Error],
               Tactic[Path.Error], Tactic[Discipline.Error], Tactic[Name.Error],
-              Tactic[Truncation.Error]) ?->{cli} Exit )
+              Tactic[Truncation.Error], Tactic[NodeError]) ?->{cli} Exit )
 :   Exit =
 
   given Stdio = cli.stdio
@@ -430,6 +460,7 @@ private def command(using cli: Cli)
     case error: Discipline.Error => report(error.labelled)
     case error: Name.Error      => report(error.labelled)
     case error: Truncation.Error     => report(error.labelled)
+    case error: NodeError       => report(error.labelled)
 
   . protect(block)
 

@@ -128,8 +128,10 @@ object settings:
   def soundnessDeps(soundness: String) = Seq(
     mvn"dev.propensive:aviation-core:$soundness",           // the daily upgrade check
     mvn"dev.propensive:burdock-core:$soundness",            // externalize + the repackager
+    mvn"dev.propensive:coaxial-jvm:$soundness",              // TLS acceptance and pinning
     mvn"dev.propensive:dendrology-tree:$soundness",          // the `--tree` renderings
     mvn"dev.propensive:digression-ansi:$soundness",          // stack-trace diagnostics
+    mvn"dev.propensive:enigmatic-core:$soundness",           // ML-DSA node, operator and writer keys
     mvn"dev.propensive:escapade-io:$soundness",              // Teletype <-> Stdio writables
     mvn"dev.propensive:escritoire-core:$soundness",          // the listing tables
     mvn"dev.propensive:ethereal-core:$soundness",            // the resident daemon
@@ -142,6 +144,7 @@ object settings:
     mvn"dev.propensive:iridescence-core:$soundness",         // the palette
     mvn"dev.propensive:monotonous-core:$soundness",          // alphabets.hexLowerCase
     mvn"dev.propensive:parasite-core:$soundness",            // threading.platformThreading
+    mvn"dev.propensive:scintillate-server:$soundness",       // the node's HTTP listener
     mvn"dev.propensive:stratiform-core:$soundness",          // TEL rendering and BinTEL
     mvn"dev.propensive:telekinesis-core:$soundness",         // fetching the upgrade manifest
     mvn"dev.propensive:telekinesis-jvm:$soundness",          // httpBackends.javaNetHttp

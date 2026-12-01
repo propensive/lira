@@ -58,6 +58,8 @@ Focus languages: **Scala**, **Kotlin**, **TypeScript**, **Rust**; also Java and 
   packaging, and the build-to-deployment continuum.
 - [`design/tool.md`](design/tool.md) — the unified `lira` tool: the content-addressed store,
   cache and retention, the command surface, and node roles.
+- [`design/node.md`](design/node.md) — the `lira` node: zones, self-verifying object keys, the
+  set trie, operator-signed admission, quorum writes, gossip and anti-entropy, delegation.
 - [`design/fury.md`](design/fury.md) — the Fury build tool: its shape (engine, daemon, swarm,
   web interface), the decisions taken, and the ladder of increments by which it grows.
 - [`design/fever.md`](design/fever.md) — Fever, the Scala compiler service Fury delegates to:

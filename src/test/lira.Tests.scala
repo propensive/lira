@@ -37,6 +37,7 @@ import soundness.*
 // See the note in `lira.LiraTool.scala`: the collection types come straight from Proscenium.
 import proscenium.{List, Nil}
 
+import alphabets.hexLowerCase
 import codepages.utf8Codepage
 import strategies.throwUnsafely
 
@@ -120,15 +121,17 @@ object Tests extends Suite(m"LIRA tool tests"):
         store.objectPath(Store.Tier.Payload, hex).encode
       . assert(_ == t"/tmp/lira-store/payload/01/0123456789abcdef")
 
-      // Listed rather than derived from `Tier.values`: the point is that these four names, which
-      // are directory names in a store on disk, are exactly what §2 fixes — a fifth tier, or a
-      // renamed one, should fail here rather than pass by construction.
+      // Listed rather than derived from `Tier.values`: the point is that these five names, which
+      // are directory names in a store on disk, are exactly what §2 fixes (with the envelope's
+      // second name from design/node.md §2) — a sixth tier, or a renamed one, should fail here
+      // rather than pass by construction.
       val tiers = scala.List
-        (Store.Tier.Manifest, Store.Tier.Payload, Store.Tier.Blob, Store.Tier.Derivative)
+        (Store.Tier.Manifest, Store.Tier.Payload, Store.Tier.PayloadBytes, Store.Tier.Blob,
+         Store.Tier.Derivative)
 
       test(m"Tier directory names are the ones design/tool.md §2 fixes"):
         tiers.map(_.dirName)
-      . assert(_ == scala.List(t"manifest", t"payload", t"blob", t"derivative"))
+      . assert(_ == scala.List(t"manifest", t"payload", t"payload-bytes", t"blob", t"derivative"))
 
       test(m"Every tier has a distinct directory"):
         tiers.map(_.dirName).toSet.size
@@ -169,6 +172,93 @@ object Tests extends Suite(m"LIRA tool tests"):
       test(m"A build id stands for its version"):
         scala.List(SelfUpgrade.version(3000), SelfUpgrade.version(1002003))
       . assert(_ == scala.List(t"0.3.0", t"1.2.3"))
+
+    suite(m"Object keys (design/node.md §2)"):
+      val bytes = utf8Codepage.encoded(t"some bytes")
+      val key = ObjectKey.of(ObjectKey.Domain.Blob, bytes)
+
+      test(m"A key prints as domain, colon, 64 lowercase hex characters"):
+        key.text
+      . assert { text => text.starts(t"lira/1:blob:") && text.length == t"lira/1:blob:".length + 64 }
+
+      test(m"A key parses back to itself, splitting at the last colon"):
+        ObjectKey.parse(key.text)
+      . assert(_ == key)
+
+      test(m"The same bytes under another domain give a different key"):
+        ObjectKey.of(ObjectKey.Domain.Derivative, bytes).hex
+      . assert(_ != key.hex)
+
+      test(m"A key verifies its own bytes and rejects others"):
+        (key.verify(bytes), key.verify(utf8Codepage.encoded(t"other bytes")))
+      . assert(_ == (true, false))
+
+      test(m"An unknown domain or malformed hex does not parse"):
+        (ObjectKey.parse(t"lira/1:payload:${key.hex}"), ObjectKey.parse(t"lira/1:blob:abc"))
+      . assert(_ == (Unset, Unset))
+
+      test(m"The blob domain agrees with the format's own blob hash"):
+        key.hex
+      . assert(_ == Lira.Hash(Lira.Hash.Domain.Blob, bytes).bytes.serialize[Hex])
+
+    suite(m"Set trie (design/node.md §3)"):
+      def key(n: Int): ObjectKey =
+        ObjectKey.of(ObjectKey.Domain.Blob, utf8Codepage.encoded(t"object $n"))
+
+      val keys = scala.List.tabulate(40)(key)
+      val trie = SetTrie.build(keys)
+
+      test(m"The empty trie's root is thirty-two zero bytes"):
+        SetTrie().rootHex
+      . assert(_ == t"0"*64)
+
+      test(m"The root depends on the set, not the insertion order"):
+        (SetTrie.build(keys).rootHex, SetTrie.build(keys.reverse).rootHex)
+      . assert { pair => pair(0) == pair(1) }
+
+      test(m"Every inserted key is found; absent keys are not"):
+        (keys.forall(trie.contains), trie.contains(key(99)))
+      . assert(_ == (true, false))
+
+      test(m"Inserting a held key changes nothing"):
+        trie.insert(key(3)).rootHex
+      . assert(_ == trie.rootHex)
+
+      test(m"Sets differing in one key differ at the root"):
+        SetTrie.build(keys).rootHex
+      . assert(_ != SetTrie.build(keys.drop(1)).rootHex)
+
+      test(m"The size and keys are the set's"):
+        (trie.size, trie.keys.toSet)
+      . assert(_ == (40, keys.toSet))
+
+      test(m"A branch's hash recomputes from its encoding"):
+        trie.root match
+          case branch: SetTrie.Node.Branch =>
+            Store.domainHash(SetTrie.nodeDomain, SetTrie.Node.encode(branch.children)).serialize[Hex]
+          case _ => t""
+      . assert(_ == SetTrie.build(keys).rootHex)
+
+      test(m"The index serves every node of the current tree by hash"):
+        trie.root match
+          case branch: SetTrie.Node.Branch =>
+            branch.children.forall { child => child.let { node => trie.node(node.hex) == node }.or(true) }
+          case _ => false
+      . assert(identity)
+
+      test(m"The missing keys between two tries are exactly the difference"):
+        val ours = SetTrie.build(keys.take(25))
+        val theirs = SetTrie.build(keys.drop(10))
+        SetTrie.missing(theirs, ours).toSet
+      . assert(_ == keys.drop(25).toSet)
+
+      test(m"The trie survives a save and load through a store"):
+        val root = java.nio.file.Files.createTempDirectory("lira-trie").nn.toString.tt
+        val store = Store(root.as[Path on Linux])
+        trie.save(store)
+        val loaded = SetTrie.load(store)
+        (loaded.rootHex == trie.rootHex, loaded.keys.toSet == keys.toSet, SetTrie.rebuild(store).rootHex == trie.rootHex)
+      . assert(_ == (true, true, true))
 
     suite(m"Command surface (design/tool.md §5)"):
       val subcommands = scala.List

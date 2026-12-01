@@ -70,8 +70,8 @@ def runTests(): Unit =
 
     case _ => ()
 
-  val suites = scala.List(Tests, FormatTests, TastyDisciplineTests, ClassfileDisciplineTests,
-      ForeignDisciplineTests)
+  val suites = scala.List(Tests, NodeTests, FormatTests, TastyDisciplineTests,
+      ClassfileDisciplineTests, ForeignDisciplineTests)
 
   val status = suites.map(_.invoke(t"", handle)).max
 

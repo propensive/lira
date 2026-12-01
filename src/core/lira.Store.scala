@@ -62,12 +62,25 @@ object Store:
   // rather than bytes, and two formattings of one manifest would collide under it.
   private val manifestBytesDomain: Text = t"lira/1:manifest-bytes"
 
-  def manifestBytesHash(content: Data): Data =
-    val prefix: Data = codepages.utf8Codepage.encoded(manifestBytesDomain)
+  // The spec's hashing shape (§7.1), `BLAKE3(utf8(domain) ++ 0x00 ++ content)`, for the
+  // companion domains the store defines beyond `Lira.Hash.Domain`.
+  def domainHash(domain: Text, content: Data): Data =
+    val prefix: Data = codepages.utf8Codepage.encoded(domain)
     val buffer = Array.allocate[Byte](prefix.length + 1 + content.length)
     buffer.place(prefix, 0, 0, prefix.length)
     buffer.place(content, 0, prefix.length + 1, content.length)
     Blake3.hashOf(Array.freeze(buffer))
+
+  def manifestBytesHash(content: Data): Data = domainHash(manifestBytesDomain, content)
+
+  // The digest a tier's objects are named by, recomputed from their bytes; `Unset` for the
+  // payload tier, whose key is over the decompressed stream and verifies through a manifest.
+  def hashFor(tier: Tier, data: Data): Optional[Data] = tier match
+    case Tier.Manifest     => manifestBytesHash(data)
+    case Tier.Payload      => Unset
+    case Tier.PayloadBytes => domainHash(ObjectKey.Domain.PayloadBytes.text, data)
+    case Tier.Blob         => Lira.Hash(Lira.Hash.Domain.Blob, data).bytes
+    case Tier.Derivative   => Lira.Hash(Lira.Hash.Domain.Derivative, data).bytes
 
   // §5.2 fixes the byte layout, so splitting a file needs no TEL parsing: the separator is
   // the first line consisting of exactly `##`.
@@ -88,14 +101,21 @@ object Store:
     buffer.place(data, from, 0, until - from)
     Array.freeze(buffer)
 
+  // `PayloadBytes` holds the same envelope bytes as `Payload`, named by their own digest so the
+  // object is self-verifying on the wire (design/node.md §2); on disk it is a hard link where
+  // the filesystem allows one.
   enum Tier:
-    case Manifest, Payload, Blob, Derivative
+    case Manifest, Payload, PayloadBytes, Blob, Derivative
 
     def dirName: Text = this match
-      case Manifest   => t"manifest"
-      case Payload    => t"payload"
-      case Blob       => t"blob"
-      case Derivative => t"derivative"
+      case Manifest     => t"manifest"
+      case Payload      => t"payload"
+      case PayloadBytes => t"payload-bytes"
+      case Blob         => t"blob"
+      case Derivative   => t"derivative"
+
+  object Tier:
+    val all: scala.List[Tier] = scala.List(Manifest, Payload, PayloadBytes, Blob, Derivative)
 
   case class Ingested
     ( manifestHex: Text,
@@ -167,16 +187,29 @@ class Store(val root: Path on Linux):
     if !target.existent() then abort(StoreError(t"no $hex in ${tier.dirName}"))
     val data = target.read[Data]
 
-    val actual = tier match
-      case Tier.Manifest   => manifestBytesHash(data)
-      case Tier.Payload    => abort(StoreError(t"payloads verify via their manifest"))
-      case Tier.Blob       => Lira.Hash(Lira.Hash.Domain.Blob, data).bytes
-      case Tier.Derivative => Lira.Hash(Lira.Hash.Domain.Derivative, data).bytes
+    val actual = hashFor(tier, data).lest(StoreError(t"payloads verify via their manifest"))
 
     if actual.serialize[Hex] != hex
     then abort(StoreError(t"object $hex in ${tier.dirName} fails verification"))
 
     data
+
+  // The wire-keyed face of the store (design/node.md §2): every object a node serves or
+  // accepts is named by a self-verifying `ObjectKey`, checked before it lands.
+  def putObject(key: ObjectKey, data: Data): Boolean raises Io.Error raises StoreError =
+    if !key.verify(data) then abort(StoreError(t"bytes do not hash to ${key.text}"))
+    put(key.domain.tier, key.hex, data)
+
+  def hasObject(key: ObjectKey): Boolean = objectPath(key.domain.tier, key.hex).existent()
+
+  def getObject(key: ObjectKey): Optional[Data] raises Io.Error raises StoreError =
+    if hasObject(key) then fetch(key.domain.tier, key.hex) else Unset
+
+  // Every self-verifying object the store holds, as wire keys.
+  def keys(): List[ObjectKey] raises Io.Error =
+    List.from:
+      ObjectKey.Domain.all.flatMap: domain =>
+        objects(domain.tier).stdlib.map { path => ObjectKey(domain, path.name) }
 
   // The decompressed blob stream of a release, verified against the manifest's declared
   // length and hash on every read.
@@ -200,6 +233,7 @@ class Store(val root: Path on Linux):
 
     val fresh = put(Tier.Manifest, manifestHex, head)
     put(Tier.Payload, payloadHex, lira.compressed)
+    linkEnvelope(payloadHex, lira.compressed)
 
     var added = 0
     var shared = 0
@@ -209,6 +243,19 @@ class Store(val root: Path on Linux):
 
     journal(t"add", manifestHex)
     Ingested(manifestHex, payloadHex, lira.manifest.module, fresh, added, shared)
+
+  // The envelope's second name (`Tier.PayloadBytes`): a hard link to the payload object where
+  // the filesystem allows, a copy otherwise. Returns the envelope's wire key.
+  def linkEnvelope(payloadHex: Text, envelope: Data): ObjectKey raises Io.Error =
+    val key = ObjectKey.of(ObjectKey.Domain.PayloadBytes, envelope)
+    val target = objectPath(Tier.PayloadBytes, key.hex)
+
+    if !target.existent() then
+      val source = objectPath(Tier.Payload, payloadHex)
+      child(tierDir(Tier.PayloadBytes), key.hex.keep(2)).create[Directory](CreateFlag.Parents)
+      safely(source.hardLinkTo(target)).or(put(Tier.PayloadBytes, key.hex, envelope))
+
+    key
 
   // The journal is advisory (design/tool.md §3): append order is recency, torn lines are
   // skipped at read, and no lock is taken.
@@ -330,6 +377,14 @@ class Store(val root: Path on Linux):
         . map(_.bytes.serialize[Hex])
     . to(scala.collection.immutable.Set)
 
+    // Envelopes are named twice (§2.2); the second name survives with the first.
+    val retainedEnvelopes = objects(Tier.Payload).stdlib.filter { path => retainedPayloads.contains(path.name) }
+      . map { path => ObjectKey.of(ObjectKey.Domain.PayloadBytes, path.read[Data]).hex }
+      . to(scala.collection.immutable.Set)
+
+    objects(Tier.PayloadBytes).each: path =>
+      if !retainedEnvelopes.contains(path.name) then path.wipe()
+
     var blobsRemoved = 0
     var derivativesRemoved = 0
 
@@ -367,7 +422,7 @@ class Store(val root: Path on Linux):
 
   def locate(prefix: Text): List[(Tier, Path on Linux)] raises Io.Error =
     List.from:
-      scala.List(Tier.Manifest, Tier.Payload, Tier.Blob, Tier.Derivative).flatMap: tier =>
+      Tier.all.flatMap: tier =>
         objects(tier).stdlib.filter(_.name.starts(prefix)).map { path => (tier, path) }
 
   // Full re-audit (design/tool.md §2.4): every object is rehashed — including those never
@@ -383,7 +438,7 @@ class Store(val root: Path on Linux):
       path.moveTo(target)
       corrupted = t"${tier.dirName}/${path.name}" :: corrupted
 
-    List(Tier.Manifest, Tier.Blob, Tier.Derivative).each: tier =>
+    List(Tier.Manifest, Tier.PayloadBytes, Tier.Blob, Tier.Derivative).each: tier =>
       objects(tier).each: path =>
         count += 1
         val good = safely(fetch(tier, path.name)).present
