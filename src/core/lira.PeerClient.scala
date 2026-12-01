@@ -52,6 +52,11 @@ object PeerClient:
   // `Content-Length` in both directions (chunked responses are decoded too), nothing kept
   // alive. Node-to-node traffic is a handful of small exchanges per interval and object
   // fetches, which this serves plainly; a streaming client can replace it when one is needed.
+  //
+  // Not telekinesis's `soundnessHttp`, which does everything this does but one thing: at
+  // Soundness 0.80.0 its TCP connections are channels, on which `Socket.Option.Timeout` has no
+  // effect (coaxial_jvm.scala), so a peer that accepts a connection and then says nothing holds
+  // the request forever. `timeout` here is what bounds that, and NodeTests holds it to it.
   private def request
     ( url: Text, method: Http.Method, headers: scala.List[Http.Header], body: Data )
   :   Optional[Reply] =
@@ -152,7 +157,7 @@ object PeerClient:
   def peerHeaders(identity: NodeKey, method: Text, path: Text, body: Data)
   :   scala.List[Http.Header] =
 
-    val time = java.lang.System.currentTimeMillis
+    val time = now().long
     val signature = identity.sign(signingInput(method, path, time, body))
 
     scala.List

@@ -140,11 +140,16 @@ object Admission:
     val empty: Set = Set(scala.List())
 
     def parse(text: Text): Set =
-      val chunks = text.s.split("(?m)^admission 1$").nn.map(_.nn).filter(_.trim.nn.nonEmpty)
+      // A record begins at each `admission 1` line and runs to the next; lines before the first
+      // belong to no record.
+      val chunks = Lines.of(text).foldLeft(scala.List[scala.List[Text]]()): (chunks, line) =>
+        if line == t"admission 1" then scala.List(line) :: chunks
+        else if chunks.isEmpty then chunks
+        else (line :: chunks.head) :: chunks.tail
 
       Set:
-        scala.List.tabulate(chunks.length)(chunks(_)).flatMap: chunk =>
-          Record.parse(t"admission 1\n${chunk.tt}").option.toList
+        chunks.reverse.flatMap: chunk =>
+          Record.parse(chunk.reverse.map { line => t"$line\n" }.foldLeft(t"")(_ + _)).option.toList
 
     def load(path: Path on Linux): Set raises Io.Error =
       if path.existent() then parse(path.read[Data].utf8) else empty

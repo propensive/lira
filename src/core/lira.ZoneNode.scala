@@ -33,7 +33,6 @@
 package lira
 
 import java.util.concurrent as juc
-import java.util.concurrent.atomic as juca
 
 import soundness.*
 
@@ -91,15 +90,15 @@ class ZoneNode
 
   import ZoneNode.*
 
-  private val trieRef = juca.AtomicReference(trie0)
-  private val admissionRef = juca.AtomicReference(admission0)
-  private val peersRef = juca.AtomicReference(scala.collection.immutable.Map[Text, Peer]())
-  private val running = juca.AtomicBoolean(false)
+  private val trieRef = Atomic(trie0)
+  private val admissionRef = Atomic(admission0)
+  private val peersRef = Atomic(scala.collection.immutable.Map[Text, Peer]())
+  private val running = Atomic(false)
   private val lock = new Object
 
-  def trie: SetTrie = trieRef.get.nn
-  def admission: Admission.Set = admissionRef.get.nn
-  def peers: scala.collection.immutable.Map[Text, Peer] = peersRef.get.nn
+  def trie: SetTrie = trieRef()
+  def admission: Admission.Set = admissionRef()
+  def peers: scala.collection.immutable.Map[Text, Peer] = peersRef()
   def zone: Optional[Text] = admission.zone
   def fingerprint: Text = identity.fingerprint
 
@@ -114,7 +113,7 @@ class ZoneNode
       if !trie.contains(key) then
         val next = trie.insert(key)
         next.save(store)
-        trieRef.set(next)
+        trieRef() = next
 
       fresh
 
@@ -125,7 +124,7 @@ class ZoneNode
   def admit(records: Admission.Set): Unit =
     lock.synchronized:
       val merged = admission.merge(records).verified(config.operators)
-      admissionRef.set(merged)
+      admissionRef() = merged
       safely(Admission.Set.save(config.admissionFile, merged))
 
   def learn(peer: Peer): Unit =
@@ -134,10 +133,10 @@ class ZoneNode
       val endpoints = (known.map(_.endpoints).getOrElse(scala.List()) ++ peer.endpoints).distinct
       val seen = known.map(_.seen).getOrElse(0L).max(peer.seen)
       val root = peer.root.or(known.flatMap(_.root.option).getOrElse(Unset))
-      peersRef.set(peers.updated(peer.fingerprint, Peer(peer.fingerprint, endpoints, seen, root)))
+      peersRef() = peers.updated(peer.fingerprint, Peer(peer.fingerprint, endpoints, seen, root))
 
   def live(peer: Peer): Boolean =
-    java.lang.System.currentTimeMillis - peer.seen < 3*config.gossipInterval
+    now().long - peer.seen < 3*config.gossipInterval
 
   // Endpoints of every other member we know how to reach.
   def memberEndpoints: scala.List[(Text, Text)] =
@@ -198,7 +197,7 @@ class ZoneNode
       val fresh = publish(key, data)
       val targets = memberEndpoints
       val executor = juc.Executors.newVirtualThreadPerTaskExecutor().nn
-      val path = objectPath(key).s.replace("/objects/", "/replicate/").nn.tt
+      val path = objectPath(key).sub(t"/objects/", t"/replicate/")
 
       val futures = targets.map: (member, endpoint) =>
         executor.submit[Optional[Text]]: () =>
@@ -207,10 +206,10 @@ class ZoneNode
 
         . nn
 
-      val deadline = java.lang.System.currentTimeMillis + config.putTimeout
+      val deadline = now().long + config.putTimeout
 
       val acks = futures.flatMap: future =>
-        val remaining = (deadline - java.lang.System.currentTimeMillis).max(1L)
+        val remaining = (deadline - now().long).max(1L)
 
         try future.get(remaining, juc.TimeUnit.MILLISECONDS).nn.option.toList
         catch case _: Exception => scala.List()
@@ -244,25 +243,24 @@ class ZoneNode
 
   def info: Text =
     t"node $fingerprint\nkey ${identity.publicKey.serialize[Hex]}\n" + zoneLine +
-    t"root ${trie.rootHex}\ntime ${java.lang.System.currentTimeMillis}\n" + advertiseLines
+    t"root ${trie.rootHex}\ntime ${now().long}\n" + advertiseLines
 
   // The push-pull message (§6): who we are, our root, every peer we know, and the admission
   // records we hold; the receiver merges and answers with the same.
   def gossipMessage: Text =
-    val now = java.lang.System.currentTimeMillis
+    val time = now().long
 
     val peerLines = peers.values.toList.map: peer =>
       t"peer ${peer.fingerprint} ${peer.seen} ${peer.endpoints.mkString(" ")}\n"
 
-    t"gossip 1\nfrom $fingerprint\ntime $now\nroot ${trie.rootHex}\n" + zoneLine +
+    t"gossip 1\nfrom $fingerprint\ntime $time\nroot ${trie.rootHex}\n" + zoneLine +
     advertiseLines + peerLines.foldLeft(t"")(_ + _) + admission.render
 
   // Merges a gossip message from `origin`, returning the sender's root if it differs from ours.
   def acceptGossip(text: Text, origin: Optional[Text]): Optional[Text] =
-    val string = text.s
-    val boundary = string.indexOf("admission 1\n")
-    val headerText = (if boundary < 0 then string else string.substring(0, boundary).nn).tt
-    val recordsText = (if boundary < 0 then "" else string.substring(boundary).nn).tt
+    val boundary = text.offsetOf(t"admission 1\n")
+    val headerText = boundary.lay(text) { boundary => text.keep(boundary.n0) }
+    val recordsText = boundary.lay(t"") { boundary => text.skip(boundary.n0) }
 
     val fields = Lines.of(headerText).map(Lines.split)
     val from = fields.collectFirst { case (t"from", value) => value }
@@ -276,7 +274,7 @@ class ZoneNode
       if records.records.nonEmpty then admit(records)
 
       from.foreach: from =>
-        learn(Peer(from, advertised, java.lang.System.currentTimeMillis, root.getOrElse(Unset)))
+        learn(Peer(from, advertised, now().long, root.getOrElse(Unset)))
 
       fields.foreach:
         case (t"peer", value) => Lines.words(value) match
@@ -303,7 +301,7 @@ class ZoneNode
   // Anti-entropy against one endpoint (§6): compare roots, descend only into differing
   // subtrees, fetch and publish what is missing. Returns the number of objects fetched.
   def pull(endpoint: Text): Int raises Io.Error raises StoreError =
-    val theirRoot = PeerClient.get(t"$endpoint$prefix/set/root").let(_.text.s.trim.nn.tt)
+    val theirRoot = PeerClient.get(t"$endpoint$prefix/set/root").let(_.text.trim)
 
     theirRoot.let: theirRoot =>
       if theirRoot == trie.rootHex then 0 else
@@ -327,7 +325,7 @@ class ZoneNode
                   SetTrie.Node.childHashes(reply.body).let: hashes =>
                     hashes.zipWithIndex.foreach { (hash, index) => descend(hash, ourChildren(index)) }
                 else
-                  ObjectKey.parse(reply.text.s.trim.nn.tt).let: key =>
+                  ObjectKey.parse(reply.text.trim).let: key =>
                     if SetTrie.leafHash(key).serialize[Hex] == theirs && !trie.contains(key)
                     then wanted = key :: wanted
 
@@ -349,7 +347,7 @@ class ZoneNode
   // peers are known), and pull from every live member every sync interval or whenever gossip
   // reports a different root.
   def start(): Unit =
-    if running.compareAndSet(false, true) then
+    if running.replace(false, true) then
       val random = java.util.Random()
 
       def endpoints: scala.List[Text] =
@@ -357,7 +355,7 @@ class ZoneNode
         if known.isEmpty then config.seeds else (known ++ config.seeds).distinct
 
       Thread.ofVirtual().nn.start: () =>
-        while running.get do
+        while running() do
           val candidates = endpoints
 
           if candidates.nonEmpty then
@@ -368,12 +366,12 @@ class ZoneNode
           Thread.sleep(config.gossipInterval)
 
       Thread.ofVirtual().nn.start: () =>
-        while running.get do
+        while running() do
           Thread.sleep(config.syncInterval)
           peers.values.toList.filter(live).foreach: peer =>
             peer.endpoints.headOption.foreach { endpoint => safely(pull(endpoint)) }
 
-  def stop(): Unit = running.set(false)
+  def stop(): Unit = running() = false
 
   // ---- HTTP ----------------------------------------------------------------------------------
 
@@ -393,7 +391,7 @@ class ZoneNode
             val method = request.method.show.upper
             val input = PeerClient.signingInput(method, request.location, time, body)
 
-            (java.lang.System.currentTimeMillis - time).abs < clockSkew &&
+            (now().long - time).abs < clockSkew &&
             NodeKey.verify(input, signature, publicKey)
 
           case None =>
@@ -408,7 +406,7 @@ class ZoneNode
   def respond(request: Http.Request^): Outcome =
     val location = request.location
     if !location.starts(t"$prefix/") then Outcome.text(Http.NotFound, t"not found\n") else
-      val rest = location.skip(prefix.length + 1).s
+      val rest = location.skip(prefix.length + 1)
       val method = request.method.show.upper
 
       // A store that fails underneath a request is a 500; the message stays on the server.
@@ -417,29 +415,28 @@ class ZoneNode
       val malformed: Outcome = Outcome.text(Http.BadRequest, t"malformed object key\n")
       val truncated: Outcome = Outcome.text(Http.BadRequest, t"the request body was cut short\n")
 
-      def objectKey(path: String): Optional[ObjectKey] =
-        val slash = path.lastIndexOf('/')
+      // The key's hex is the last segment; the domain, slashes and all, is what precedes it.
+      def objectKey(path: Text): Optional[ObjectKey] =
+        path.offsetOf(t"/", Rtl).let: slash =>
+          val hex = path.skip(slash.n0 + 1)
 
-        if slash < 0 then Unset else
-          val hex = path.substring(slash + 1).nn.tt
-
-          ObjectKey.Domain.parse(path.substring(0, slash).nn.tt).let: domain =>
+          ObjectKey.Domain.parse(path.keep(slash.n0)).let: domain =>
             if ObjectKey.validHex(hex) then ObjectKey(domain, hex) else Unset
 
-      (method.s, rest) match
-        case ("GET", "node") => Outcome.text(Http.Ok, info)
+      (method, rest) match
+        case (t"GET", t"node") => Outcome.text(Http.Ok, info)
 
-        case ("GET" | "HEAD", path) if path.startsWith("objects/") =>
-          objectKey(path.drop(8)).lay(malformed): key =>
+        case (t"GET" | t"HEAD", path) if path.starts(t"objects/") =>
+          objectKey(path.skip(8)).lay(malformed): key =>
             safely[Io.Error | StoreError]:
               fetch(key).lay(Outcome.text(Http.NotFound, t"no ${key.text} here\n")): data =>
                 Outcome(Http.Ok, if method == t"HEAD" then Data() else data, octets)
 
             . or(failed)
 
-        case ("PUT", path) if path.startsWith("objects/") || path.startsWith("replicate/") =>
-          val replicating = path.startsWith("replicate/")
-          val keyPath = if replicating then path.drop(10) else path.drop(8)
+        case (t"PUT", path) if path.starts(t"objects/") || path.starts(t"replicate/") =>
+          val replicating = path.starts(t"replicate/")
+          val keyPath = if replicating then path.skip(10) else path.skip(8)
 
           objectKey(keyPath).lay(malformed): key =>
             bodyOf(request).lay(truncated): body =>
@@ -458,18 +455,18 @@ class ZoneNode
 
                 . or(failed)
 
-        case ("GET", "set/root") =>
+        case (t"GET", t"set/root") =>
           Outcome.text(Http.Ok, t"${trie.rootHex}\n")
 
-        case ("GET", path) if path.startsWith("set/nodes/") =>
-          trie.node(path.drop(10).tt).lay(Outcome.text(Http.NotFound, t"unknown set node\n")):
+        case (t"GET", path) if path.starts(t"set/nodes/") =>
+          trie.node(path.skip(10)).lay(Outcome.text(Http.NotFound, t"unknown set node\n")):
             case SetTrie.Node.Branch(children, _) =>
               Outcome(Http.Ok, SetTrie.Node.encode(children), branchType)
 
             case SetTrie.Node.Leaf(key, _) =>
               Outcome(Http.Ok, Lines.bytes(t"${key.text}\n"), leafType)
 
-        case ("POST", "set/leaves") =>
+        case (t"POST", t"set/leaves") =>
           bodyOf(request).lay(truncated): body =>
             val hashes = Lines.of(body.utf8)
             val keys = hashes.flatMap { hex => trie.node(hex).let(_.keys).or(scala.List()) }
@@ -477,7 +474,7 @@ class ZoneNode
             val text = keys.take(limit).map { key => t"${key.text}\n" }.foldLeft(t"")(_ + _)
             Outcome.text(Http.Ok, if keys.length > limit then t"${text}truncated\n" else text)
 
-        case ("POST", "gossip") =>
+        case (t"POST", t"gossip") =>
           bodyOf(request).lay(truncated): body =>
             if !peerAuthorized(request, body)
             then Outcome.text(Http.Forbidden, t"gossip needs a member's signed request\n")
@@ -485,7 +482,7 @@ class ZoneNode
               acceptGossip(body.utf8, Unset)
               Outcome.text(Http.Ok, gossipMessage)
 
-        case ("GET", "admission") => Outcome.text(Http.Ok, admission.render)
+        case (t"GET", t"admission") => Outcome.text(Http.Ok, admission.render)
 
         case _ => Outcome.text(Http.NotFound, t"not found\n")
 

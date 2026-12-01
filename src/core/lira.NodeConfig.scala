@@ -52,25 +52,21 @@ case class NodeError(detail: Text)(using Diagnostics) extends Error(m"node: $det
 // keyword-led lines (design/node.md §4), valid TEL text, rendered and read here by hand.
 object Lines:
   def of(text: Text): scala.List[Text] =
-    val parts = text.s.split("\n").nn
-
-    scala.List.tabulate(parts.length) { index => parts(index).nn.tt }.filter(_.length > 0)
+    text.cut(t"\n").stdlib.toList.filter(_.length > 0)
 
   // `keyword rest-of-line`; a keyword alone has an empty value.
   def split(line: Text): (Text, Text) =
-    val string = line.s.trim.nn
-    val space = string.indexOf(' ')
-    if space < 0 then (string.tt, t"")
-    else (string.substring(0, space).nn.tt, string.substring(space + 1).nn.trim.nn.tt)
+    val trimmed = line.trim
+
+    trimmed.offsetOf(t" ").lay((trimmed, t"")): space =>
+      (trimmed.keep(space.n0), trimmed.skip(space.n0 + 1).trim)
 
   def words(text: Text): scala.List[Text] =
-    val parts = text.s.trim.nn.split("\\s+").nn
-
-    scala.List.tabulate(parts.length) { index => parts(index).nn.tt }.filter(_.length > 0)
+    text.sub(t"\t", t" ").cut(t" ").stdlib.toList.filter(_.length > 0)
 
   def hex(text: Text): Optional[Data] = safely(text.deserialize[Hex])
 
-  def long(text: Text): Optional[Long] = safely(text.s.toLong)
+  def long(text: Text): Optional[Long] = safely(text.as[Long])
 
   def bytes(text: Text): Data = codepages.utf8Codepage.encoded(text)
 
@@ -104,14 +100,14 @@ object NodeKey:
 
   // A private key file is the raw key bytes in hex; its public half is derivable.
   def load(path: Path on Linux): NodeKey raises Io.Error raises NodeError =
-    val hex = path.read[Data].utf8.s.trim.nn.tt
+    val hex = path.read[Data].utf8.trim
     NodeKey(Lines.hex(hex).lest(NodeError(t"${path.encode} is not a key file")))
 
   def save(path: Path on Linux, identity: NodeKey): Unit raises Io.Error =
     Lines.write(path, Lines.bytes(t"${identity.privateKey.serialize[Hex]}\n"))
 
   def loadPublic(path: Path on Linux): Data raises Io.Error raises NodeError =
-    val hex = path.read[Data].utf8.s.trim.nn.tt
+    val hex = path.read[Data].utf8.trim
     Lines.hex(hex).lest(NodeError(t"${path.encode} is not a public key file"))
 
   def savePublic(path: Path on Linux, publicKey: Data): Unit raises Io.Error =
@@ -157,10 +153,8 @@ object NodeConfig:
     def number(value: Text, what: Text): Long = Lines.long(value).lest(NodeError(t"bad $what $value"))
 
     def millis(value: Text): Long =
-      val string = value.s
-
-      if string.endsWith("ms") then number(string.dropRight(2).tt, t"duration")
-      else if string.endsWith("s") then number(string.dropRight(1).tt, t"duration")*1000L
+      if value.ends(t"ms") then number(value.keep(value.length - 2), t"duration")
+      else if value.ends(t"s") then number(value.keep(value.length - 1), t"duration")*1000L
       else number(value, t"duration")
 
     def listenLine(value: Text, line: Text): Unit = Lines.words(value) match

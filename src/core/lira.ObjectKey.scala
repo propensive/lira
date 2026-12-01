@@ -71,14 +71,11 @@ object ObjectKey:
 
   // Domains contain `:` themselves (`lira/1:blob`), so the key splits at its *last* colon.
   def parse(text: Text): Optional[ObjectKey] =
-    val string = text.s
-    val colon = string.lastIndexOf(':')
-
-    if colon < 0 then Unset else
-      val hex = Text(string.substring(colon + 1).nn)
+    text.offsetOf(t":", Rtl).let: colon =>
+      val hex = text.skip(colon.n0 + 1)
 
       if !validHex(hex) then Unset else
-        Domain.parse(Text(string.substring(0, colon).nn)).let: domain =>
+        Domain.parse(text.keep(colon.n0)).let: domain =>
           ObjectKey(domain, hex)
 
 case class ObjectKey(domain: ObjectKey.Domain, hex: Text):

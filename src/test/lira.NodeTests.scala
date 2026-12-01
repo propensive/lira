@@ -110,7 +110,7 @@ object NodeTests extends Suite(m"LIRA node tests"):
     val a = members(0)
     val b = members(1)
     val c = members(2)
-    val now = java.lang.System.currentTimeMillis
+    val now = soundness.now().long
 
     import Admission.Kind.{Admit, Retire}
 
@@ -122,6 +122,40 @@ object NodeTests extends Suite(m"LIRA node tests"):
     val zone = genesis.id
     val admitted = Admission.Set(scala.List(genesis, admit(b, now + 1, operator, zone), admit(c, now + 2, operator, zone)))
     val all = scala.collection.immutable.Set(a.key.fingerprint, b.key.fingerprint, c.key.fingerprint)
+
+    suite(m"Configuration (design/node.md §8)"):
+      val dir = tempStore().root
+      NodeKey.savePublic(dir / "alice.pub", operator.publicKey)
+
+      val text =
+        t"lira-node 1\n# a comment\nlisten 127.0.0.1 7999\nadvertise http://a.example:7999\n" +
+        t"seed http://b.example:7471\noperator alice.pub\n" +
+        t"parent  http://up.example:7471\t${t"ab"*32}\n" +
+        t"put-timeout 3s\ngossip-interval 250ms\nsync-interval 9000\nmax-object 1024\n"
+
+      Lines.write(dir / "node.tel", Lines.bytes(text))
+      val config = NodeConfig.read(dir / "node.tel")
+
+      test(m"The listener, endpoints and parent are read"):
+        (config.listen, config.port, config.advertise, config.seeds, config.parent)
+
+      . assert:
+          _ == (t"127.0.0.1", 7999, scala.List(t"http://a.example:7999"),
+              scala.List(t"http://b.example:7471"), (t"http://up.example:7471", t"ab"*32))
+
+      test(m"Durations are read in seconds, milliseconds or bare milliseconds"):
+        (config.putTimeout, config.gossipInterval, config.syncInterval, config.maxObject)
+      . assert(_ == (3000L, 250L, 9000L, 1024L))
+
+      test(m"Key files resolve beside the configuration"):
+        (config.operators.map(NodeKey.fingerprint), config.keyFile.encode)
+      . assert(_ == (scala.List(operator.fingerprint), (dir / "node.key").encode))
+
+      test(m"An unknown setting is refused"):
+        Lines.write(dir / "bad.tel", Lines.bytes(t"lira-node 1\nlisten 127.0.0.1\nfrobnicate yes\n"))
+        safely(NodeConfig.read(dir / "bad.tel")).absent
+
+      . assert(identity)
 
     suite(m"Admission (design/node.md §4)"):
       def withRecord(record: Admission.Record): Admission.Set =
@@ -251,7 +285,7 @@ object NodeTests extends Suite(m"LIRA node tests"):
 
         test(m"Replication by a stranger is forbidden"):
           val (key, data) = blob(t"smuggled")
-          val path = ZoneNode.objectPath(key).s.replace("/objects/", "/replicate/").nn.tt
+          val path = ZoneNode.objectPath(key).sub(t"/objects/", t"/replicate/")
           val headers = PeerClient.peerHeaders(stranger, t"PUT", path, data) ++ signed(key)
           status(PeerClient.put(t"${a.url}$path", headers, data))
 
@@ -324,6 +358,22 @@ object NodeTests extends Suite(m"LIRA node tests"):
           c.node.cache(ObjectKey.of(ObjectKey.Domain.Derivative, data), data)
           PeerClient.fetch(c.url, other).absent
 
+        . assert(identity)
+
+      suite(m"Peers that do not answer"):
+        test(m"A peer that accepts a connection and says nothing is given up on"):
+          // Bound and never accepted: the connection is made in the backlog, and nothing replies.
+          val silent = java.net.ServerSocket(0)
+          val started = soundness.now().long
+          val reply = PeerClient.get(t"http://127.0.0.1:${silent.getLocalPort}/lira/v1/node")
+          val elapsed = soundness.now().long - started
+          silent.close()
+          (reply.absent, elapsed >= PeerClient.timeout - 1000, elapsed < 2*PeerClient.timeout)
+
+        . assert(_ == (true, true, true))
+
+        test(m"A peer that refuses the connection is no answer"):
+          PeerClient.get(t"http://127.0.0.1:${freePort()}/lira/v1/node").absent
         . assert(identity)
 
       suite(m"Delegation to a parent zone (design/node.md §7)"):

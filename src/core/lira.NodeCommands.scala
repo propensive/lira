@@ -76,7 +76,7 @@ private def nodeAdmit(publicFile: Text, operatorFile: Optional[Text], config: Op
   val publicKey = NodeKey.loadPublic(clientPath(publicFile))
   val set = Admission.Set.load(settings.admissionFile)
   val fingerprint = NodeKey.fingerprint(publicKey)
-  val now = java.lang.System.currentTimeMillis
+  val now = soundness.now().long
 
   val record =
     Admission.Record.make(Admission.Kind.Admit, fingerprint, publicKey, now, operator, set.zone)
@@ -96,7 +96,7 @@ private def nodeRetire(fingerprint: Text, operatorFile: Optional[Text], config: 
   val operator = NodeKey.load(clientPath(operatorFile.lest(NodeError(operatorRequired))))
   val set = Admission.Set.load(settings.admissionFile)
   if set.zone.absent then abort(NodeError(t"the zone has no genesis record yet"))
-  val now = java.lang.System.currentTimeMillis
+  val now = soundness.now().long
 
   val record =
     Admission.Record.make(Admission.Kind.Retire, fingerprint, Unset, now, operator, set.zone)
@@ -259,7 +259,7 @@ private def publishFile
         Out.println(t"lira: $endpoint holds the object, but a majority of its zone does not yet")
         Exit.Fail(1)
       else
-        abort(NodeError(t"$endpoint refused the object (${reply.status}): ${reply.text.s.trim.nn.tt}"))
+        abort(NodeError(t"$endpoint refused the object (${reply.status}): ${reply.text.trim}"))
 
 // Fetches one object by key into the local store (design/node.md §8), from the store itself if
 // it is already held, and writes it out if a file is named; otherwise its path in the store is
