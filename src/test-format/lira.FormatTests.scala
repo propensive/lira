@@ -42,8 +42,14 @@ import hieroglyph.*
 import probably.*
 import rudiments.*
 import stratiform.*
+import symbolism.*
 import turbulence.*
 import vacuous.*
+
+import scala.unsafeExceptions.canThrowAny
+import denominative.*
+import denominative.dysasymptotics.{linearAccess, linearSize}
+import rudiments.sortingAlgorithms.timsort
 
 import monotonous.*
 import strategies.throwUnsafely
@@ -88,7 +94,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
       val atomizations = registry.atomize(
         List((TreePath(t"a/A.class"), classA), (TreePath(t"a/A.tasty"), tastyA)), context)
 
-      val atomsData = AtomsBlob.encode(atomizations.stdlib.head)
+      val atomsData = AtomsBlob.encode(atomizations.head.assume)
       val snapshot = Snapshot(atomizations)
 
       val manifest = Lira.Manifest(
@@ -119,7 +125,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
     suite(m"Schema documents"):
       for (name, tels, signature) <- schemas do
         test(m"canonical $name.tel parses"):
-          resource(name).read[Tel].childCompounds.stdlib.length
+          resource(name).read[Tel].childCompounds.size
         . assert(_ > 0)
 
         test(m"canonical $name.tel type-assigns against the tel-schema axiom"):
@@ -150,8 +156,8 @@ object FormatTests extends Suite(m"LIRA format tests"):
         val domains = List(Lira.Hash.Domain.Blob, Lira.Hash.Domain.Snapshot, Lira.Hash.Domain.Manifest,
           Lira.Hash.Domain.Key, Lira.Hash.Domain.Derivative, Lira.Hash.Domain.Atom(t"opaque/1"))
 
-        val hashes = domains.map { domain => Lira.Hash.text(Lira.Hash(domain, sample)) }.stdlib
-        (hashes.toSet.size, hashes.size)
+        val hashes = domains.map { domain => Lira.Hash.text(Lira.Hash(domain, sample)) }
+        (hashes.to[Set].size, hashes.size)
       . assert { sizes => sizes(0) == sizes(1) }
 
       test(m"distinct disciplines separate atom hashes of equal content"):
@@ -424,14 +430,14 @@ object FormatTests extends Suite(m"LIRA format tests"):
 
         val (overlay, delete) = Overlay.diff(root, target)
 
-        val counts = (overlay.entries.stdlib.size, delete.stdlib.size)
+        val counts = (overlay.entries.size, delete.size)
         val back = same(Overlay.materialize(root, delete, overlay), target)
         (counts, back)
       . assert(_ == ((2, 1), true))
 
       test(m"diffing a tree against itself is empty"):
         val (overlay, delete) = Overlay.diff(root, root)
-        (overlay.entries.stdlib.size, delete.stdlib.size)
+        (overlay.entries.size, delete.size)
       . assert(_ == (0, 0))
 
       test(m"a delete of an absent root path is ↯/a.1.7"):
@@ -492,23 +498,22 @@ object FormatTests extends Suite(m"LIRA format tests"):
       test(m"opaque atoms are rigid and keyed by path"):
         val atoms = OpaqueDiscipline.atomize(content, context).atoms
 
-        atoms.map { atom => (atom.key, atom.atomClass) }.stdlib.toSet
-        == scala.collection.immutable.Set
+        atoms.map { atom => (atom.key, atom.atomClass) }.to[Set]
+        == Set
             ((t"a/One.class", Atom.Class.Rigid), (t"b/Two.class", Atom.Class.Rigid))
       . assert(identity)
 
       test(m"opaque atom hashes are domain-separated from blob hashes"):
-        val atom = OpaqueDiscipline.atomize(List(item(t"x", t"content")), context).atoms.stdlib.head
+        val atom = OpaqueDiscipline.atomize(List(item(t"x", t"content")), context).atoms.head.assume
         Lira.Hash.text(atom.valueHash) != Lira.Hash.text(Lira.Hash(Lira.Hash.Domain.Blob, encode(t"content")))
       . assert(identity)
 
       test(m"the registry partitions content between disciplines"):
-        val mixed = (content.stdlib :+ item(t"c/Three.special", t"three")).to(List)
+        val mixed = content :+ item(t"c/Three.special", t"three")
         val results = Discipline.Registry(List(Special)).atomize(mixed, context)
 
-        results.map { atomization => (atomization.discipline, atomization.atoms.stdlib.size) }
-        . stdlib
-      . assert(_ == scala.List((t"special/1", 1), (t"opaque/1", 2)))
+        results.map { atomization => (atomization.discipline, atomization.atoms.size) }
+      . assert(_ == List((t"special/1", 1), (t"opaque/1", 2)))
 
       test(m"an atoms blob round-trips through its canonical encoding"):
         val atomization = OpaqueDiscipline.atomize(content, context)
@@ -518,7 +523,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
 
       test(m"an empty atoms listing round-trips"):
         val atomization = OpaqueDiscipline.atomize(List(), context)
-        AtomsBlob.decode(AtomsBlob.encode(atomization)).atoms.stdlib.size
+        AtomsBlob.decode(AtomsBlob.encode(atomization)).atoms.size
       . assert(_ == 0)
 
       test(m"atoms blob rows out of hash order are rejected"):
@@ -649,12 +654,12 @@ object FormatTests extends Suite(m"LIRA format tests"):
       . assert(_ == (true, false))
 
       test(m"a minor step appends its snapshot to the lineage"):
-        Versioning.extendLineage(List(older), snapshot, Grade.Minor).stdlib
+        Versioning.extendLineage(List(older), snapshot, Grade.Minor)
         . map { hash => Lira.Hash.text(hash) }
-      . assert(_ == scala.List(Lira.Hash.text(older), Lira.Hash.text(snapshot)))
+      . assert(_ == List(Lira.Hash.text(older), Lira.Hash.text(snapshot)))
 
       test(m"a patch step leaves the lineage unchanged"):
-        Versioning.extendLineage(List(older), older, Grade.Patch).stdlib.size
+        Versioning.extendLineage(List(older), older, Grade.Patch).size
       . assert(_ == 1)
 
       test(m"a major step without explicit request is refused (↯/a.1.10)"):
@@ -664,9 +669,9 @@ object FormatTests extends Suite(m"LIRA format tests"):
           case _                                     => false
 
       test(m"a requested major step begins a fresh lineage"):
-        Versioning.extendLineage(List(older), snapshot, Grade.Major, forceMajor = true).stdlib
+        Versioning.extendLineage(List(older), snapshot, Grade.Major, forceMajor = true)
         . map { hash => Lira.Hash.text(hash) }
-      . assert(_ == scala.List(Lira.Hash.text(snapshot)))
+      . assert(_ == List(Lira.Hash.text(snapshot)))
 
       test(m"a delta records additions and replacements"):
         val next = release(
@@ -675,7 +680,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
           atom(t"c", Atom.Class.Rigid, t"3"))
 
         val delta = Lira.Delta.compute(base, next)
-        (delta.add.stdlib.size, delta.replace.stdlib.size)
+        (delta.add.size, delta.replace.size)
       . assert(_ == (2, 1))
 
       test(m"a delta round-trips through its canonical encoding"):
@@ -692,7 +697,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
       test(m"an empty delta round-trips"):
         val delta = Lira.Delta.compute(base, base)
         val back = Lira.Delta.decode(delta.encode)
-        (back.add.stdlib.size, back.replace.stdlib.size)
+        (back.add.size, back.replace.size)
       . assert(_ == (0, 0))
 
       test(m"the algebra assigns patch, minor and major versions"):
@@ -709,23 +714,23 @@ object FormatTests extends Suite(m"LIRA format tests"):
       . assert(_ == (true, false))
 
       test(m"a version matching the projection raises no advisory"):
-        Versioning.advisories(Semver(1, 3, 0), Semver(1, 2, 3), Grade.Minor).stdlib.size
+        Versioning.advisories(Semver(1, 3, 0), Semver(1, 2, 3), Grade.Minor).size
       . assert(_ == 0)
 
       test(m"a version defying the projection raises an advisory"):
-        Versioning.advisories(Semver(1, 2, 4), Semver(1, 2, 3), Grade.Minor).stdlib
-      . assert(_ == scala.List(Lira.Advisory.VersionMismatch(Semver(1, 2, 4), Semver(1, 3, 0))))
+        Versioning.advisories(Semver(1, 2, 4), Semver(1, 2, 3), Grade.Minor)
+      . assert(_ == List(Lira.Advisory.VersionMismatch(Semver(1, 2, 4), Semver(1, 3, 0))))
 
       test(m"a suffixed version raises a not-numeric advisory"):
         val suffixed = Semver(1, 2, 3, prerelease = List(t"RC1"))
-        Versioning.advisories(suffixed, Unset, Grade.Patch).stdlib
-      . assert(_ == scala.List(Lira.Advisory.NotNumeric(Semver(1, 2, 3, prerelease = List(t"RC1")))))
+        Versioning.advisories(suffixed, Unset, Grade.Patch)
+      . assert(_ == List(Lira.Advisory.NotNumeric(Semver(1, 2, 3, prerelease = List(t"RC1")))))
 
     suite(m"Container and verification"):
       test(m"an assembled lira reads back and verifies"):
         val report = Verification.install(Lira.read(makeLira()))
-        report.materialized.stdlib.map { pair => pair(0).realm }
-      . assert(_ == scala.List(t"jvm", t"sjsir"))
+        report.materialized.map { pair => pair(0).realm }
+      . assert(_ == List(t"jvm", t"sjsir"))
 
       test(m"resource/1 atomizes exports by name and tracks content"):
         import Lira.Manifest.{Resource, ResourceMode}
@@ -748,8 +753,8 @@ object FormatTests extends Suite(m"LIRA format tests"):
         val three = atoms(t"alpha", t"schema-v2")
 
         def summary(list: List[Atomization]) =
-          list.stdlib.flatMap: atomization =>
-            atomization.atoms.stdlib.map: atom =>
+          list.flatMap: atomization =>
+            atomization.atoms.map: atom =>
               (atom.key, atom.atomClass, Lira.Hash.text(atom.valueHash))
 
         // The scanned item is claimed atomless, so only two atoms exist; the export's hash is a
@@ -757,8 +762,8 @@ object FormatTests extends Suite(m"LIRA format tests"):
         // replaceable and its hash follows its content.
         (summary(one).map(_(0)), summary(one).map(_(1)),
          summary(one) == summary(two), summary(one) == summary(three))
-      . assert(_ == (scala.List(t"r/exported.conf", t"r/tracked.json"),
-          scala.List(Atom.Class.Rigid, Atom.Class.Replaceable), true, false))
+      . assert(_ == (List(t"r/exported.conf", t"r/tracked.json"),
+          List(Atom.Class.Rigid, Atom.Class.Replaceable), true, false))
 
       test(m"a resource path declared twice is ↯/a.1.24"):
         import Lira.Manifest.{Resource, ResourceMode}
@@ -814,17 +819,17 @@ object FormatTests extends Suite(m"LIRA format tests"):
         val back = Lira.read(bytes)
         val report = Verification.install(back)
 
-        val resourceAtoms = report.atomizations.stdlib
+        val resourceAtoms = report.atomizations
           . filter(_.discipline == t"resource/1")
-          . flatMap(_.atoms.stdlib.map(_.key))
+          . flatMap(_.atoms.map(_.key))
 
         // The scanned item is atomless and the classfile falls to opaque/1, so resource/1
         // contributes exactly the one exported name.
-        (back.manifest.resource.stdlib.map(_.mode),
+        (back.manifest.resource.map(_.mode),
          resourceAtoms,
          back.manifest.render == Lira.read(bytes).manifest.render)
-      . assert(_ == (scala.List(Lira.Manifest.ResourceMode.Export, Lira.Manifest.ResourceMode.Scan),
-          scala.List(t"r/exported.conf"), true))
+      . assert(_ == (List(Lira.Manifest.ResourceMode.Export, Lira.Manifest.ResourceMode.Scan),
+          List(t"r/exported.conf"), true))
 
       test(m"an export resolving to no item is ↯/a.1.25"):
         import Lira.Manifest.{Resource, ResourceMode}
@@ -878,7 +883,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
         val atomizations = Discipline.Registry(List()).atomize(
           List((TreePath(t"a/A.class"), classA)), context)
 
-        val atomsData = AtomsBlob.encode(atomizations.stdlib.head)
+        val atomsData = AtomsBlob.encode(atomizations.head.assume)
 
         val manifest = Lira.Manifest(
           module      = t"example-core",
@@ -906,13 +911,13 @@ object FormatTests extends Suite(m"LIRA format tests"):
         // Assembly fills in the payload length and hash, so the round-trip property is that a
         // re-read renders identically, not that it matches the pre-assembly stub.
         (Lira.read(data).manifest.render == back.render,
-         back.profile.stdlib.head.breaks.stdlib.head,
-         back.integration.stdlib.map(_.id),
-         back.section.stdlib.map(_.integration.or(t"-")),
-         back.dependency.stdlib.head.integration.stdlib,
-         back.integration.stdlib(1).label.or(t"-"))
-      . assert(_ == (true, Lira.Manifest.Guarantee.Linkage, scala.List(t"new", t"old"),
-          scala.List(t"new", t"old"), scala.List(t"old"),
+         back.profile.head.assume.breaks.head.assume,
+         back.integration.map(_.id),
+         back.section.map(_.integration.or(t"-")),
+         back.dependency.head.assume.integration,
+         back.integration.at(1.z).let(_.label).or(t"-"))
+      . assert(_ == (true, Lira.Manifest.Guarantee.Linkage, List(t"new", t"old"),
+          List(t"new", t"old"), List(t"old"),
           t"built against the rudiments 0.x line"))
 
       test(m"two sections sharing a universe and integration are ↯/a.1.31"):
@@ -981,10 +986,10 @@ object FormatTests extends Suite(m"LIRA format tests"):
 
       test(m"the sjsir overlay materializes without the deleted classfile"):
         val report = Verification.install(Lira.read(makeLira()))
-        val sjsir = report.materialized.stdlib.find { pair => pair(0).realm == t"sjsir" }
+        val sjsir = report.materialized.seek { pair => pair(0).realm == t"sjsir" }
 
-        sjsir.map { pair => pair(1).entries.map(_.path.text).stdlib }
-      . assert(_ == scala.Some(scala.List(t"a/A.sjsir", t"a/A.tasty")))
+        sjsir.let { pair => pair(1).entries.map(_.path.text) }
+      . assert(_ == List(t"a/A.sjsir", t"a/A.tasty"))
 
       test(m"a corrupted directive is ↯/a.1.15"):
         // A mutable copy of the frozen bytes, to corrupt: the original is left as it is.
@@ -1212,7 +1217,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
         ManifestSigning.verify
           (twice, ManifestSigning.Keyring(List(publicKey, otherPublic)), schemes)
 
-        twice.signature.stdlib.size
+        twice.signature.size
       . assert(_ == 2)
 
       test(m"a tampered manifest fails signature verification"):
@@ -1225,7 +1230,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
       . assert(identity)
 
       test(m"an unknown algorithm is rejected, never ignored"):
-        val record = signed().signature.stdlib.head.copy(algorithm = t"quantum-magic")
+        val record = signed().signature.head.assume.copy(algorithm = t"quantum-magic")
         val manifest = signed().copy(signature = List(record))
         val keyring = ManifestSigning.Keyring(List(publicKey))
 
@@ -1258,7 +1263,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
         val back = Lira.read(bytes)
         ManifestSigning.verify(back.manifest, ManifestSigning.Keyring(List(publicKey)), schemes)
         Verification.install(back)
-        back.manifest.signature.stdlib.size
+        back.manifest.signature.size
       . assert(_ == 1)
 
     suite(m"TEL schema resolution (LIRA-backed)"):
@@ -1301,7 +1306,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
         val registry = Discipline.Registry(List())
         val tree = Lira.Tree.of(List(TreeEntry(TreePath(t"schema.tel"), blob(schemaBytes).bytes)))
         val atomizations = registry.atomize(List((TreePath(t"schema.tel"), schemaBytes)), context)
-        val atomsData = AtomsBlob.encode(atomizations.stdlib.head)
+        val atomsData = AtomsBlob.encode(atomizations.head.assume)
         val snapshot = Snapshot(atomizations)
 
         val manifest = Lira.Manifest(
@@ -1326,14 +1331,14 @@ object FormatTests extends Suite(m"LIRA format tests"):
 
           Lira.read(Lira.assemble(resigned, blobs))
 
-      class MemoryReleases(releases: scala.List[Lira]) extends _root_.lira.SchemaDelegate.Releases:
+      class MemoryReleases(releases: List[Lira]) extends _root_.lira.SchemaDelegate.Releases:
         def apply(module: Text): List[Lira] =
-          releases.filter(_.manifest.module == module).to(List)
+          releases.filter(_.manifest.module == module)
 
-        def modules: List[Text] = releases.map(_.manifest.module).distinct.to(List)
+        def modules: List[Text] = releases.map(_.manifest.module).distinct
 
       def resolver(releases: Lira*): _root_.lira.SchemaDelegate =
-        _root_.lira.SchemaDelegate(MemoryReleases(releases.toList), keyring, schemes)
+        _root_.lira.SchemaDelegate(MemoryReleases(releases.to(List)), keyring, schemes)
 
       def versioned(major: Int, minor: Int, patch: Int): Tel.Pragma.Reference =
         Tel.Pragma.Reference
@@ -1375,7 +1380,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
         val release = schemaLira(revolution.Semver(0, 1, 0), List(), sign = true)
 
         val wrongKeyring =
-          _root_.lira.SchemaDelegate(MemoryReleases(scala.List(release)),
+          _root_.lira.SchemaDelegate(MemoryReleases(List(release)),
             ManifestSigning.Keyring(List(otherPublic)), schemes)
 
         capture[Tels.Resolution.Error](wrongKeyring.bySelector(versioned(0, 1, 0)))
@@ -1400,7 +1405,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
       test(m"a signature-form lookup finds the release serving it"):
         val release = schemaLira(revolution.Semver(0, 1, 0), List(), sign = true)
         val components = SchemaSignature.componentHashes(schemaBytes.read[Tel], Tels.Axiom.tels)
-        val composed = SchemaSignature.encode((components(0) :: components(1).stdlib).to(List))
+        val composed = SchemaSignature.encode(components(0) :: components(1))
 
         resolver(release).bySignature(composed, Unset)
         . let(_.data.serialize[Hex]).or(t"")
@@ -1419,8 +1424,10 @@ object FormatTests extends Suite(m"LIRA format tests"):
              Base256.encode(first.signature), Unset),
            stores = List(store), library = List() )
 
-        val fields = first.schema.document.members.stdlib.toList
-        . collect { case f: Tels.Field => f.keyword.s }.sorted.mkString(",")
+        val keywords: List[Text] = first.schema.document.members.to[List].sweep:
+          case field: Tels.Field => field.keyword
+
+        val fields = keywords.order(_.s).join(t",").s
 
         (first.step, fields, second.step)
       . assert(_ == (Tels.Resolution.Step.Lira, "email,name", Tels.Resolution.Step.Cache))
@@ -1484,7 +1491,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
           stub(t"alpha", List(snapOne), owns = List(t"gossamer")),
           stub(t"beta", List(snapTwo), owns = List(t"gossamers"))))
 
-        path.validate(t"jvm").stdlib.size
+        path.validate(t"jvm").size
       . assert(_ == 0)
 
       test(m"an export path claimed by two modules is ↯/a.1.26"):
@@ -1506,7 +1513,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
           stub(t"alpha", List(snapOne), resources = claim),
           stub(t"beta", List(snapTwo), resources = claim)))
 
-        path.validate(t"jvm").stdlib.size
+        path.validate(t"jvm").size
       . assert(_ == 0)
 
       test(m"an absent dependency is ↯/a.1.13"):
@@ -1523,7 +1530,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
           deps = List(Lira.Manifest.Dependency(t"missing", snapTwo, universe = List(t"nir"))))
 
         val path = Buildpath(List(needy))
-        val jvm = path.validate(t"jvm").stdlib.size
+        val jvm = path.validate(t"jvm").size
 
         val nir = capture[Lira.Error](path.validate(t"nir")).reason match
           case Lira.Error.Reason.AbsentDependency(_) => true
@@ -1604,7 +1611,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
         val needy = stub(t"alpha", List(snapOne),
           deps = List(Lira.Manifest.Dependency(t"beta", snapOne)))
 
-        Buildpath(List(needy, provider)).validate(t"jvm").stdlib.size
+        Buildpath(List(needy, provider)).validate(t"jvm").size
       . assert(_ == 0)
 
       test(m"a recorded span satisfies a requirement outside the lineage"):
@@ -1615,7 +1622,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
         val needy = stub(t"alpha", List(snapOne),
           deps = List(Lira.Manifest.Dependency(t"beta", snapOne, spans = List(snapTwo))))
 
-        Buildpath(List(needy, provider)).validate(t"jvm").stdlib.size
+        Buildpath(List(needy, provider)).validate(t"jvm").size
       . assert(_ == 0)
 
       test(m"a span naming a snapshot the candidate does not carry is still ↯/a.1.14"):
@@ -1659,7 +1666,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
         val right = stub(t"beta", List(blob(encode(t"be"))),
           deps = List(Lira.Manifest.Dependency(t"omega", snapTwo)))
 
-        Buildpath(List(left, right, provider)).validate(t"jvm").stdlib.size
+        Buildpath(List(left, right, provider)).validate(t"jvm").size
       . assert(_ == 0)
 
       test(m"a build pin must match the implementation identity"):
@@ -1677,7 +1684,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
         val pinned = stub(t"alpha", List(snapTwo), deps = List(
           Lira.Manifest.Dependency(t"beta", snapOne, build = provider.payload.hash)))
 
-        Buildpath(List(pinned, provider)).validate(t"jvm").stdlib.size
+        Buildpath(List(pinned, provider)).validate(t"jvm").size
       . assert(_ == 0)
 
       test(m"a version hint disagreement is advisory only"):
@@ -1685,7 +1692,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
         val needy = stub(t"alpha", List(snapTwo), deps = List(
           Lira.Manifest.Dependency(t"beta", snapOne, version = Semver(1, 0, 0))))
 
-        Buildpath(List(needy, provider)).validate(t"jvm").stdlib.size
+        Buildpath(List(needy, provider)).validate(t"jvm").size
       . assert(_ == 1)
 
       test(m"a derivative hash resolves to its declaring release"):
@@ -1727,19 +1734,19 @@ object FormatTests extends Suite(m"LIRA format tests"):
           case _                                     => false
       . assert(identity)
 
-      def makeRelease(api: scala.List[(Text, Text)], extra: scala.List[(Text, Text)]): Data =
+      def makeRelease(api: List[(Text, Text)], extra: List[(Text, Text)]): Data =
         val context = Discipline.Context(t"jvm")
         val registry = Discipline.Registry(List())
         val apiItems = api.map { pair => (TreePath(pair(0)), encode(pair(1))) }
         val extraItems = extra.map { pair => (TreePath(pair(0)), encode(pair(1))) }
-        val atomizations = registry.atomize(apiItems.to(List), context)
-        val atomsData = AtomsBlob.encode(atomizations.stdlib.head)
+        val atomizations = registry.atomize(apiItems, context)
+        val atomsData = AtomsBlob.encode(atomizations.head.assume)
         val snapshot = Snapshot(atomizations)
 
-        val entries = (apiItems ++ extraItems).map: pair =>
+        val entries = (apiItems + extraItems).map: pair =>
           TreeEntry(pair(0), blob(pair(1)).bytes)
 
-        val tree = Lira.Tree.of(entries.to(List))
+        val tree = Lira.Tree.of(entries)
 
         val manifest = Lira.Manifest
           ( module    = t"assignee",
@@ -1749,13 +1756,13 @@ object FormatTests extends Suite(m"LIRA format tests"):
             section   = List(Section(t"jvm", tree = blob(tree.encode))),
             payload   = payloadStub(t"replaced") )
 
-        val blobs = (apiItems ++ extraItems).map { pair => pair(1) }
-        Lira.assemble(manifest, (blobs :+ tree.encode :+ atomsData).to(List))
+        val blobs = (apiItems + extraItems).map { pair => pair(1) }
+        Lira.assemble(manifest, blobs :+ tree.encode :+ atomsData)
 
-      val versionOne = scala.List((t"a/A.class", t"alpha one"))
+      val versionOne = List((t"a/A.class", t"alpha one"))
 
       def published(): Lira =
-        val dev = Lira.read(makeRelease(versionOne, scala.Nil))
+        val dev = Lira.read(makeRelease(versionOne, List()))
         val assigned = Publication.assign(dev, Unset, List())
         val stream = Lira.Payload.decompress
           (dev.compressed, dev.manifest.payload.length, dev.manifest.payload.hash)
@@ -1763,31 +1770,31 @@ object FormatTests extends Suite(m"LIRA format tests"):
         Lira.read(Lira.assemble(assigned, BlobStream.read(stream).blobs.map(_.data)))
 
       test(m"a first release is assigned 0.1.0 with a fresh lineage"):
-        val manifest = Publication.assign(Lira.read(makeRelease(versionOne, scala.Nil)), Unset,
+        val manifest = Publication.assign(Lira.read(makeRelease(versionOne, List())), Unset,
           List())
 
-        (manifest.version.let(_.minor).or(-1L), manifest.lineage.stdlib.size)
+        (manifest.version.let(_.minor).or(-1L), manifest.lineage.size)
       . assert(_ == (1L, 1))
 
       test(m"a rigid addition is assigned the next minor version"):
         val base = published()
         val dev = Lira.read
-          (makeRelease(versionOne :+ (t"a/B.class", t"beta"), scala.Nil))
+          (makeRelease(versionOne :+ (t"a/B.class", t"beta"), List()))
 
         val manifest = Publication.assign(dev, base, List(base.manifest))
-        (manifest.version, manifest.lineage.stdlib.size)
+        (manifest.version, manifest.lineage.size)
       . assert(_ == (Semver(0, 2, 0), 2))
 
       test(m"an implementation-only change is assigned the next patch version"):
         val base = published()
-        val dev = Lira.read(makeRelease(versionOne, scala.List((t"doc/readme.md", t"docs"))))
+        val dev = Lira.read(makeRelease(versionOne, List((t"doc/readme.md", t"docs"))))
         val manifest = Publication.assign(dev, base, List(base.manifest))
-        (manifest.version, manifest.lineage.stdlib.size)
+        (manifest.version, manifest.lineage.size)
       . assert(_ == (Semver(0, 1, 1), 1))
 
       test(m"a rigid removal is refused without an explicit major"):
         val base = published()
-        val dev = Lira.read(makeRelease(scala.List((t"a/C.class", t"gamma")), scala.Nil))
+        val dev = Lira.read(makeRelease(List((t"a/C.class", t"gamma")), List()))
 
         capture[Lira.Error](Publication.assign(dev, base, List(base.manifest))).reason
       . assert:
@@ -1796,9 +1803,9 @@ object FormatTests extends Suite(m"LIRA format tests"):
 
       test(m"an explicit major begins a fresh lineage"):
         val base = published()
-        val dev = Lira.read(makeRelease(scala.List((t"a/C.class", t"gamma")), scala.Nil))
+        val dev = Lira.read(makeRelease(List((t"a/C.class", t"gamma")), List()))
         val manifest = Publication.assign(dev, base, List(base.manifest), forceMajor = true)
-        (manifest.version, manifest.lineage.stdlib.size)
+        (manifest.version, manifest.lineage.size)
       . assert(_ == (Semver(0, 2, 0), 1))
 
       test(m"a used-set closes over replaceable references"):
@@ -1812,16 +1819,16 @@ object FormatTests extends Suite(m"LIRA format tests"):
         val dependency = Atomization.of(t"x/1", List(rigid, inline))
         val closure = UsesBlob.closure(List(inline.valueHash), List((t"dep", dependency)))
 
-        val expected = scala.collection.immutable.Set
+        val expected = Set
           (Lira.Hash.text(inline.valueHash), Lira.Hash.text(rigid.valueHash))
 
-        closure.stdlib.map { hash => Lira.Hash.text(hash) }.toSet == expected
+        closure.map { hash => Lira.Hash.text(hash) }.to[Set] == expected
       . assert(identity)
 
       test(m"a uses blob round-trips"):
         val atoms = List(blob(encode(t"u1")).bytes, blob(encode(t"u2")).bytes)
         val (module, back) = UsesBlob.decode(UsesBlob.encode(t"dep", atoms))
-        (module, back.stdlib.size)
+        (module, back.size)
       . assert(_ == (t"dep", 2))
 
       test(m"spanning holds iff the candidate carries every used atom"):
@@ -1879,9 +1886,9 @@ object FormatTests extends Suite(m"LIRA format tests"):
           dependency = List(Lira.Manifest.Dependency(t"native-bits", snapTwo,
             universe = List(t"jvm"), serves = t"nir")))
 
-        Lira.read(bytes).manifest.dependency.stdlib.map: dependency =>
-          (dependency.module, dependency.serves, dependency.universe.stdlib)
-      . assert(_ == scala.List((t"native-bits", Optional(t"nir"), scala.List(t"jvm"))))
+        Lira.read(bytes).manifest.dependency.map: dependency =>
+          (dependency.module, dependency.serves, dependency.universe)
+      . assert(_ == List((t"native-bits", Optional(t"nir"), List(t"jvm"))))
 
       test(m"a join edge to a universe outside the target fails closure"):
         val web = stub(t"webstuff", List(snapTwo), section = List(jsSection))
@@ -1891,7 +1898,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
 
       test(m"a join edge into the target's joins passes closure"):
         val web = stub(t"webstuff", List(snapTwo), section = List(jsSection))
-        Buildpath(List(needy(), web)).validate(t"jvm", joins = List(t"js")).stdlib.size
+        Buildpath(List(needy(), web)).validate(t"jvm", joins = List(t"js")).size
       . assert(_ == 0)
 
       test(m"a join edge to content the candidate does not offer fails closure"):
@@ -1950,9 +1957,8 @@ object FormatTests extends Suite(m"LIRA format tests"):
 
           override def coherence(releases: List[Lira.Manifest]): List[Text] =
 
-              releases.stdlib.filter(_.toolchain.stdlib.isEmpty).map: manifest =>
+              releases.filter(_.toolchain.nil).map: manifest =>
                 t"${manifest.module} records no toolchain"
-              . to(List)
 
         val registry = EcosystemProfile.Registry(List(Strict))
         val scala39 = List(Lira.Manifest.Tool(t"scala", t"3.9.0"))
@@ -1971,7 +1977,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
               case _                                                => false
 
         val passing =
-          Buildpath(List(declarer, tooled)).validate(t"jvm", profiles = registry).stdlib.size
+          Buildpath(List(declarer, tooled)).validate(t"jvm", profiles = registry).size
 
         (failing, passing)
       . assert(_ == (true, 0))
@@ -2013,8 +2019,8 @@ object FormatTests extends Suite(m"LIRA format tests"):
           entry = input.getNextEntry()
 
         input.close()
-        names.toList
-      . assert(_ == scala.List("a/A.class", "a/A.tasty"))
+        names.to(List)
+      . assert(_ == List("a/A.class", "a/A.tasty"))
 
       test(m"materialization builds a classpath of cached derivative jars"):
         val cache = unsafely:
@@ -2024,7 +2030,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
         val first = Materializer.classpath(List(lira), t"jvm", cache)
         val second = Materializer.classpath(List(lira), t"jvm", cache)
 
-        (first.entries.stdlib.size, first.entries.stdlib == second.entries.stdlib)
+        (first.entries.size, first.entries == second.entries)
       . assert(_ == (1, true))
 
       test(m"materialization refuses a universe with no section as a closure failure"):
@@ -2102,8 +2108,8 @@ object FormatTests extends Suite(m"LIRA format tests"):
 
         val bogus = blob(encode(t"not the derivative"))
 
-        val tampered = lira.manifest.copy(section = List.from:
-          lira.manifest.section.stdlib.map: section =>
+        val tampered = lira.manifest.copy(section =
+          lira.manifest.section.map: section =>
             section.copy(derivative = bogus))
 
         capture[Lira.Error](Derivative.verify(tampered, report)).reason
@@ -2132,7 +2138,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
         val wrong = List((TreePath(t"a/A.class"), sjsirA))
 
         val tree = Lira.Tree.of(List(TreeEntry(TreePath(t"a/A.class"), blob(classA).bytes)))
-        val listing = AtomsBlob.encode(registry.atomize(wrong, context).stdlib.head)
+        val listing = AtomsBlob.encode(registry.atomize(wrong, context).head.assume)
         val snapshot = Snapshot(registry.atomize(wrong, context))
 
         val manifest = Lira.Manifest(
@@ -2155,12 +2161,12 @@ object FormatTests extends Suite(m"LIRA format tests"):
         val report = Verification.install(lira)
         val evidence = Verification.evidence(lira.manifest, report)
 
-        evidence.sections.stdlib.map: section =>
-          (section.realm, section.content.stdlib.map(_(0).text))
+        evidence.sections.map: section =>
+          (section.realm, section.content.map(_(0).text))
 
-      . assert(_ == scala.List(
-          (t"jvm", scala.List(t"a/A.class", t"a/A.special")),
-          (t"sjsir", scala.List(t"a/A.class", t"a/A.special"))))
+      . assert(_ == List(
+          (t"jvm", List(t"a/A.class", t"a/A.special")),
+          (t"sjsir", List(t"a/A.class", t"a/A.special"))))
 
       test(m"a universe-specific discipline claims nothing outside its domain"):
         val scoped = new Discipline:
@@ -2186,8 +2192,8 @@ object FormatTests extends Suite(m"LIRA format tests"):
         val jvm = registry.atomize(content, Discipline.Context(t"jvm"))
         val sjsir = registry.atomize(content, Discipline.Context(t"sjsir"))
 
-        (jvm.stdlib.map(_.discipline), sjsir.stdlib.map(_.discipline))
-      . assert(_ == (scala.List(t"scoped/1"), scala.List(t"opaque/1")))
+        (jvm.map(_.discipline), sjsir.map(_.discipline))
+      . assert(_ == (List(t"scoped/1"), List(t"opaque/1")))
 
     suite(m"Host contracts and requirements"):
       def capabilities(rows: Text): Data =
@@ -2199,14 +2205,14 @@ object FormatTests extends Suite(m"LIRA format tests"):
       def atomsOf(data: Data): List[Atom] =
         CapabilityDiscipline.atomize(List((TreePath(t"capabilities"), data)), hostContext).atoms
 
-      def hashesOf(data: Data): scala.List[Text] =
-        atomsOf(data).stdlib.map { atom => Lira.Hash.text(atom.valueHash) }
+      def hashesOf(data: Data): List[Text] =
+        atomsOf(data).map { atom => Lira.Hash.text(atom.valueHash) }
 
       test(m"a capability listing atomizes to one rigid atom per row"):
         val listing = capabilities(t"capability\n  name git\ncapability\n  name sh\n")
 
-        atomsOf(listing).stdlib.map { atom => (atom.key, atom.atomClass) }.toSet
-      . assert(_ == scala.collection.immutable.Set
+        atomsOf(listing).map { atom => (atom.key, atom.atomClass) }.to[Set]
+      . assert(_ == Set
           ((t"git", Atom.Class.Rigid), (t"sh", Atom.Class.Rigid)))
 
       test(m"a probe is advisory and enters no atom"):
@@ -2244,8 +2250,8 @@ object FormatTests extends Suite(m"LIRA format tests"):
 
         val lira = Lira.read(bytes)
         Verification.install(lira)
-        (lira.manifest.hostContract, lira.manifest.section.stdlib.map(_.realm))
-      . assert(_ == (true, scala.List(t"host")))
+        (lira.manifest.hostContract, lira.manifest.section.map(_.realm))
+      . assert(_ == (true, List(t"host")))
 
       // ↯/a.1.35's four exclusions, each on a hand-built manifest, since the assembler itself
       // refuses to produce one.
@@ -2321,11 +2327,11 @@ object FormatTests extends Suite(m"LIRA format tests"):
           Discipline.Registry(List()),
           toolchain = List(Lira.Manifest.Tool(t"scala", t"3.9.0")))
 
-        val back = Lira.read(bytes).manifest.section.stdlib.head.requires.stdlib
+        val back = Lira.read(bytes).manifest.section.head.assume.requires
 
         back.map: entry =>
           (entry.module, Lira.Hash.text(entry.api), entry.uses.let(Lira.Hash.text(_)))
-      . assert(_ == scala.List(
+      . assert(_ == List(
           (t"posix", Lira.Hash.text(blob(encode(t"snap"))),
            Optional(Lira.Hash.text(blob(encode(t"uses")))))))
 
@@ -2344,14 +2350,14 @@ object FormatTests extends Suite(m"LIRA format tests"):
           toolchain = List(Lira.Manifest.Tool(t"scala", t"3.9.0")))
 
         val manifest = Lira.read(bytes).manifest
-        val back = manifest.section.stdlib.head.requires.stdlib
+        val back = manifest.section.head.assume.requires
         val text = manifest.render.s
 
         ( back.map(entry => (entry.alternative, entry.optional.set, entry.negotiated.set)),
           text.contains("    negotiated\n"),
           text.contains("    optional"),
           text.contains("true") )
-      . assert(_ == (scala.List((Optional(t"wire"), false, true), (Optional(t"wire"), false, false)),
+      . assert(_ == (List((Optional(t"wire"), false, true), (Optional(t"wire"), false, false)),
                      true, false, false))
 
       // Rule 7 (§13.3, hosts.md §7), over stub manifests: satisfaction is manifest-decidable,
@@ -2383,7 +2389,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
       test(m"a requirement satisfied by the contract's lineage passes rule 7"):
         val lib = library(List(Lira.Manifest.Requires(t"posix", snapA)))
         val contract = contractStub(t"posix", List(snapA))
-        Buildpath(List(lib)).validate(t"jvm", contracts = List(contract)).stdlib.size
+        Buildpath(List(lib)).validate(t"jvm", contracts = List(contract)).size
       . assert(_ == 0)
 
       test(m"an unsatisfiable requirement is ↯/a.1.36"):
@@ -2398,9 +2404,9 @@ object FormatTests extends Suite(m"LIRA format tests"):
       test(m"validation without a contract reports rule 7 as pending"):
         val lib = library(List(Lira.Manifest.Requires(t"posix", snapA)))
 
-        Buildpath(List(lib)).validate(t"jvm").stdlib.exists: advisory =>
+        Buildpath(List(lib)).validate(t"jvm").exists: advisory =>
           advisory match
-            case Lira.Advisory.HostPending(modules) => modules.stdlib == scala.List(t"posix")
+            case Lira.Advisory.HostPending(modules) => modules == List(t"posix")
             case _                                 => false
       . assert(identity)
 
@@ -2432,19 +2438,19 @@ object FormatTests extends Suite(m"LIRA format tests"):
 
         val atoms = { (module: Text) =>
           if module == t"scalajs-javalib"
-          then scala.collection.immutable.Set(t"h1", t"h2")
+          then Set(t"h1", t"h2")
           else Unset
         }
 
         val used = { (data: Data) =>
           if Blob.compare(data, usesHash.bytes) == 0
-          then scala.collection.immutable.Set(t"h1")
+          then Set(t"h1")
           else Unset
         }
 
         Buildpath(List(lib))
         . validate(t"jvm", contracts = List(javalib), atoms = atoms, used = used)
-        . stdlib.size
+        . size
       . assert(_ == 0)
 
       test(m"spanning fails where the used-set is not contained"):
@@ -2453,13 +2459,13 @@ object FormatTests extends Suite(m"LIRA format tests"):
 
         val atoms = { (module: Text) =>
           if module == t"scalajs-javalib"
-          then scala.collection.immutable.Set(t"h2")
+          then Set(t"h2")
           else Unset
         }
 
         val used = { (data: Data) =>
           if Blob.compare(data, usesHash.bytes) == 0
-          then scala.collection.immutable.Set(t"h1")
+          then Set(t"h1")
           else Unset
         }
 
@@ -2497,8 +2503,8 @@ object FormatTests extends Suite(m"LIRA format tests"):
           tag = List(t"jdk-19", t"jdk-19.0.1"),
           toolchain = List(Lira.Manifest.Tool(t"jsig-harvest", t"0.1")))
 
-        Lira.read(bytes).manifest.tag.stdlib
-      . assert(_ == scala.List(t"jdk-19", t"jdk-19.0.1"))
+        Lira.read(bytes).manifest.tag
+      . assert(_ == List(t"jdk-19", t"jdk-19.0.1"))
 
       test(m"a tag carried by another release of the module is ↯/a.1.42"):
         val earlier = release(t"jdk", List(t"jdk-19"), t"one", one)

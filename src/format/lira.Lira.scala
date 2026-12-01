@@ -42,7 +42,7 @@ import gossamer.*
 import hieroglyph.*
 import pneumatic.*
 import revolution.*
-import rudiments.{at, each, exists, filter, flatMap, has, head, map, sort, to}
+import rudiments.{at, each, exists, filter, flatMap, has, head, map, sort, sweep, to}
 import stratiform.*
 import symbolism.*
 import turbulence.*
@@ -235,27 +235,25 @@ object Lira:
 
         . protect(Base256.decodeStrict(text))
 
-      def texts(compound: Tel.Compound): scala.collection.immutable.Vector[Text] =
-        compound.atoms.stdlib.collect:
+      def texts(compound: Tel.Compound): List[Text] =
+        compound.atoms.to[List].sweep:
           case Tel.Atom.Inline(text, _)  => text
           case Tel.Atom.Source(text)     => text
           case Tel.Atom.Literal(_, text) => text
 
-        . toVector
+      val compounds: List[Tel.Compound] = document.childCompounds.to[List]
 
-      val compounds = document.childCompounds.stdlib
+      val added: List[Data] = compounds.filter(_.keyword == t"add").map: compound =>
+        texts(compound) match
+          case List(text) => hash(text)
+          case _          => abort(bad(t"an add row does not have exactly one atom"))
 
-      val added = compounds.filter(_.keyword == t"add").toVector.map: compound =>
-        val atoms = texts(compound)
-        if atoms.length != 1 then abort(bad(t"an add row does not have exactly one atom"))
-        hash(atoms(0))
+      val replaced: List[Replacement] = compounds.filter(_.keyword == t"replace").map: compound =>
+        texts(compound) match
+          case List(old, next) => Replacement(hash(old), hash(next))
+          case _               => abort(bad(t"a replace row does not have exactly two atoms"))
 
-      val replaced = compounds.filter(_.keyword == t"replace").toVector.map: compound =>
-        val atoms = texts(compound)
-        if atoms.length != 2 then abort(bad(t"a replace row does not have exactly two atoms"))
-        Replacement(hash(atoms(0)), hash(atoms(1)))
-
-      Lira.Delta(added.to(List), replaced.to(List))
+      Lira.Delta(added, replaced)
 
   case class Delta(add: List[Data], replace: List[Replacement]):
 
@@ -1146,18 +1144,22 @@ object Lira:
             tel.validate(using Lira.Schemas.tree, Lira.Validators.registry)
             tel
 
-      val compounds = document.childCompounds.stdlib.filter(_.keyword == t"entry").toVector
+      val compounds: List[Tel.Compound] =
+        document.childCompounds.to[List].filter(_.keyword == t"entry")
 
-      val entries = compounds.map: compound =>
-        val atoms = compound.atoms.stdlib.collect:
+      val entries: List[TreeEntry] = compounds.map: compound =>
+        val atoms: List[Text] = compound.atoms.to[List].sweep:
           case Tel.Atom.Inline(text, _)  => text
           case Tel.Atom.Source(text)     => text
           case Tel.Atom.Literal(_, text) => text
 
-        if atoms.length != 2
-        then abort(Lira.Error(Reason.InvalidTree(t"an entry does not have exactly two atoms")))
+        val (pathText, hashText) = atoms match
+          case List(pathText, hashText) => (pathText, hashText)
 
-        val path = TreePath(atoms(0))
+          case _ =>
+            abort(Lira.Error(Reason.InvalidTree(t"an entry does not have exactly two atoms")))
+
+        val path = TreePath(pathText)
 
         val hash =
           import errorDiagnostics.emptyDiagnostics
@@ -1165,23 +1167,25 @@ object Lira:
           mitigate:
             case Base256.Error(_) => Lira.Error(Reason.InvalidTree(t"a blob hash is malformed"))
 
-          . protect(Base256.decodeStrict(atoms(1)))
+          . protect(Base256.decodeStrict(hashText))
 
         TreeEntry(path, hash)
 
-      var index = 1
+      var previous: Optional[TreeEntry] = Unset
 
-      while index < entries.length do
-        val order = TreePath.compare(entries(index - 1).path, entries(index).path)
+      entries.each: entry =>
+        previous.let: last =>
+          val order = TreePath.compare(last.path, entry.path)
 
-        val detail =
-          if order == 0 then t"the path ${entries(index).path.text} appears twice"
-          else t"rows are not in ascending path order"
+          val detail =
+            if order == 0 then t"the path ${entry.path.text} appears twice"
+            else t"rows are not in ascending path order"
 
-        if order >= 0 then abort(Lira.Error(Reason.InvalidTree(detail)))
-        index += 1
+          if order >= 0 then abort(Lira.Error(Reason.InvalidTree(detail)))
 
-      Lira.Tree(entries.to(List))
+        previous = entry
+
+      Lira.Tree(entries)
 
   // A section's mapping from paths to blobs (§9.2), with rows in ascending bytewise path order.
   case class Tree private(entries: List[TreeEntry]):

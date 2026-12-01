@@ -138,12 +138,11 @@ object EcosystemProfile:
             val levels = unrecorded.map(keyword(_)).join(commas)
             abort(Lira.Error(Reason.UnrecordedBreak(record.id, levels)))
 
-          // `advisories` is a mutable stdlib `ListBuffer`, whose `++=` takes an `IterableOnce`.
-          advisories ++= profile.advisories(previous, next).stdlib
+          profile.advisories(previous, next).each: advisory => advisories += advisory
 
         case _ => unchecked += record.id
 
-    Audit(unchecked.toList.to(List), advisories.toList.to(List))
+    Audit(unchecked.to(List), advisories.to(List))
 
   // Both vocabularies omit `behavior` for the same reason — no hash scheme certifies it (§11.5,
   // §18) — so the mapping is total in both directions.

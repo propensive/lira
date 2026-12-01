@@ -66,7 +66,7 @@ object TastyDiscipline extends Discipline:
   def guarantees(universe: Text): Set[Discipline.Guarantee] =
     Set(Discipline.Guarantee.Linkage, Discipline.Guarantee.Recompilation)
 
-  private val atomless: scala.List[String] = scala.List(".class", ".sjsir", ".nir")
+  private val atomless: List[String] = List(".class", ".sjsir", ".nir")
 
   def claims(path: TreePath, data: Data): Boolean =
     val name = path.text.s

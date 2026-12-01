@@ -60,7 +60,7 @@ object Verification:
 
     def tree(universe: Text, integration: Optional[Text]): Optional[Lira.Tree] =
       materialized.seek: pair =>
-        pair(0).realm == universe && pair(0).integration.option == integration.option
+        pair(0).realm == universe && pair(0).integration == integration
 
       . let(_(1))
 

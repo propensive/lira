@@ -574,22 +574,22 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
               requires = List(Lira.Manifest.Requires(t"fixture-host", snap2, uses = marker)))),
           payload = Lira.Manifest.Payload(t"brotli", 0L, blob(encode(t"consumer"))))
 
-      def usedSet(consumer: Text): scala.collection.immutable.Set[Text] =
+      def usedSet(consumer: Text): Set[Text] =
         val (matched, _) = UsedSets.resolve(
             UsedSets.references(consumerContent(added, consumer)), v2Listing)
 
-        matched.stdlib.map { hash => Lira.Hash.text(hash) }.toSet
+        matched.map { hash => Lira.Hash.text(hash) }.to[Set]
 
       val oldUses = usedSet(consumerOld)
       val newUses = usedSet(consumerNew)
 
       val contractAtoms = { (module: Text) =>
         if module == t"fixture-host"
-        then v1Listing.atoms.stdlib.map { atom => Lira.Hash.text(atom.valueHash) }.toSet
+        then v1Listing.atoms.map { atom => Lira.Hash.text(atom.valueHash) }.to[Set]
         else Unset
       }
 
-      def lookup(marker: Lira.Hash, set: scala.collection.immutable.Set[Text]) =
+      def lookup(marker: Lira.Hash, set: Set[Text]) =
         { (data: Data) => if Blob.compare(data, marker.bytes) == 0 then set else Unset }
 
       // The old-surface consumer spans back to v1 by set inclusion; the one that calls the

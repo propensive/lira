@@ -42,6 +42,8 @@ import stratiform.*
 import turbulence.*
 import vacuous.*
 
+import denominative.dysasymptotics.linearSize
+
 // The `capability/1` discipline (hosts.md §5): the discipline of host contracts with no formal
 // carrier. It claims the single tree item at the path `capabilities` — a TEL document under the
 // `lira-capabilities` schema — and emits one rigid atom per capability row: the key is the
@@ -92,28 +94,29 @@ object CapabilityDiscipline extends Discipline:
           tel.validate(using Lira.Schemas.capabilities, Lira.Validators.registry)
           tel
 
-    val compounds = document.childCompounds.stdlib.filter(_.keyword == t"capability").toVector
+    val compounds: List[Tel.Compound] =
+      document.childCompounds.to[List].filter(_.keyword == t"capability")
 
-    val entries = compounds.map: compound =>
-      val fields = compound.children.stdlib.flatMap(_.compounds.stdlib).toVector
+    val entries: List[(Text, Optional[Text])] = compounds.map: compound =>
+      val fields: List[Tel.Compound] = compound.children.to[List].flatMap(_.compounds.to[List])
 
       def field(keyword: Text): Optional[Text] =
-        val values = fields.filter(_.keyword == keyword).flatMap: field =>
-          field.atoms.stdlib.collect:
+        val values: List[Text] = fields.filter(_.keyword == keyword).flatMap: field =>
+          field.atoms.to[List].sweep:
             case Tel.Atom.Inline(text, _)  => text
             case Tel.Atom.Source(text)     => text
             case Tel.Atom.Literal(_, text) => text
 
-        values.headOption.getOrElse(Unset)
+        values.head
 
       val name = field(t"name").or(abort(malformed(t"a capability row has no name")))
       (name, field(t"version"))
 
-    entries.zip(entries.drop(1)).foreach: (left, right) =>
+    entries.zip(entries.skip(1)).each: (left, right) =>
       if left(0).s == right(0).s then abort(malformed(t"the capability ${left(0)} is duplicated"))
       if left(0).s > right(0).s then abort(malformed(t"capability rows are not sorted by name"))
 
-    val listing = entries.toList.map: (name, predicate) =>
+    entries.map: (name, predicate) =>
       val encoding = Array.collect[Byte](): out =>
         out.append(Array.unsafeFrozen(name.s.getBytes("UTF-8").nn))
         out.append(0)
@@ -122,7 +125,3 @@ object CapabilityDiscipline extends Discipline:
           out.append(1)
           out.append(Array.unsafeFrozen(text.s.getBytes("UTF-8").nn))
       Atom(name, Atom.Class.Rigid, Lira.Hash(Lira.Hash.Domain.Atom(id), encoding).bytes)
-
-    // `entries` is the stdlib `Vector` the TEL reader hands back; the listing crosses to the
-    // native `List` here, at the boundary.
-    listing.to(List)

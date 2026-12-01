@@ -46,6 +46,7 @@ import strategies.throwUnsafely
 import systems.javaBaseSystem
 import temporaryDirectories.systemTemporaryDirectory
 import threads.platformThreads
+import dysasymptotics.linearSize
 
 // The `tasty/2` discipline over a real compilation, moved from Soundness's degustation suite with
 // the discipline itself. Skipped where no proscala release is cached to compile the fixture with.
@@ -82,11 +83,11 @@ object TastyDisciplineTests extends Suite(m"LIRA tasty/2 discipline tests"):
         |""".s.stripMargin.tt
 
   def run(): Unit = proscalaLibrary().let: lib =>
-    val jars = scala.List("scala-library.jar", "scala3-library.jar").map(lib.resolve(_).nn)
+    val jars = List("scala-library.jar", "scala3-library.jar").map(lib.resolve(_).nn)
     val classpath = LocalClasspath(jars.map { jar => Classpath.Entry.Jar(jar.toString.tt) }*)
     val libraryPaths = jars.map { jar => Text(jar.toString) }
 
-    def compileWith(source: Text, deps: LocalClasspath, libs: scala.List[Text], sjs: Boolean)
+    def compileWith(source: Text, deps: LocalClasspath, libs: List[Text], sjs: Boolean)
     :   (List[Text], List[Text], Text) =
 
       supervise:
@@ -102,11 +103,11 @@ object TastyDisciplineTests extends Suite(m"LIRA tasty/2 discipline tests"):
         process.complete()
 
         val tastyFiles = Files.walk(Paths.get(out.encode.s)).nn.iterator.nn.asScala
-          . to(scala.List)
+          . to(List)
           . filter { path => path.toString.endsWith(".tasty") }
           . map { path => Text(path.toString) }
 
-        (tastyFiles.to(List), (Text(out.encode.s) :: libs).to(List), out.encode)
+        (tastyFiles, Text(out.encode.s) :: libs, out.encode)
 
     def compile(source: Text): (List[Text], List[Text]) =
       val (tastyFiles, classpath0, _) = compileWith(source, classpath, libraryPaths, false)
@@ -135,31 +136,31 @@ object TastyDisciplineTests extends Suite(m"LIRA tasty/2 discipline tests"):
           registry,
           toolchain = List(LiraBundle.tool[Universe.Classfile](t"3.9.0")),
           owns      = List(t"fixture"),
-          classpath = { _ => (Text(out.s) :: libraryPaths).to(List) } )
+          classpath = { _ => Text(out.s) :: libraryPaths } )
 
       val lira = Lira.read(bytes)
       val report = Verification.install(lira)
 
       (lira.manifest.module,
-       lira.manifest.api.stdlib.map(_.discipline),
-       lira.manifest.section.stdlib.map(_.realm),
-       lira.manifest.section.stdlib.forall(_.derivative.present),
-       report.atomizations.stdlib.map(_.discipline))
-    . assert(_ == (t"fixture-core", scala.List(t"tasty/2"), scala.List(t"jvm"), true,
-        scala.List(t"tasty/2")))
+       lira.manifest.api.map(_.discipline),
+       lira.manifest.section.map(_.realm),
+       lira.manifest.section.all(_.derivative.present),
+       report.atomizations.map(_.discipline))
+    . assert(_ == (t"fixture-core", List(t"tasty/2"), List(t"jvm"), true,
+        List(t"tasty/2")))
 
-    val sjsJars = scala.List("scala3-library_sjs1.jar", "scalajs-scalalib_2.13.jar")
+    val sjsJars = List("scala3-library_sjs1.jar", "scalajs-scalalib_2.13.jar")
       . map(lib.resolve(_).nn)
       . filter(Files.exists(_))
-      . ++ (Files.list(lib).nn.iterator.nn.asScala.to(scala.List).filter: path =>
+      . + (Files.list(lib).nn.iterator.nn.asScala.to(List).filter: path =>
           val name = path.getFileName.nn.toString
           name.startsWith("scalajs-library_2.13") || name.startsWith("scalajs-javalib"))
 
     if sjsJars.size >= 3 then
       val sjsClasspath = LocalClasspath
-        ((jars ++ sjsJars).map { jar => Classpath.Entry.Jar(jar.toString.tt) }*)
+        ((jars + sjsJars).map { jar => Classpath.Entry.Jar(jar.toString.tt) }*)
 
-      val sjsLibraryPaths = (jars ++ sjsJars).map { jar => Text(jar.toString) }
+      val sjsLibraryPaths = (jars + sjsJars).map { jar => Text(jar.toString) }
 
       test(m"a two-universe lira upholds the cross-universe invariant"):
         val (_, _, jvmOut) = compileWith(fixture, classpath, libraryPaths, false)
@@ -174,8 +175,8 @@ object TastyDisciplineTests extends Suite(m"LIRA tasty/2 discipline tests"):
         val registry = Discipline.Registry(List(TastyDiscipline))
 
         def contextClasspath(universe: Text): List[Text] =
-          if universe == t"sjsir" then (Text(sjsOut.s) :: sjsLibraryPaths).to(List)
-          else (Text(jvmOut.s) :: libraryPaths).to(List)
+          if universe == t"sjsir" then Text(sjsOut.s) :: sjsLibraryPaths
+          else Text(jvmOut.s) :: libraryPaths
 
         val bytes = LiraAssembler.assemble
           ( t"fixture-core",
@@ -186,14 +187,14 @@ object TastyDisciplineTests extends Suite(m"LIRA tasty/2 discipline tests"):
 
         val lira = Lira.read(bytes)
         val report = Verification.install(lira)
-        val sjsSection = lira.manifest.section.stdlib.find(_.realm == t"sjsir")
+        val sjsSection = lira.manifest.section.seek(_.realm == t"sjsir")
 
-        (lira.manifest.section.stdlib.map(_.realm),
-         report.materialized.stdlib.map(_(0).realm),
-         report.materialized.stdlib.find(_(0).realm == t"sjsir")
-           . map(_(1).entries.stdlib.exists(_.path.text.s.endsWith(".sjsir"))))
-      . assert(_ == (scala.List(t"jvm", t"sjsir"), scala.List(t"jvm", t"sjsir"),
-          scala.Some(true)))
+        (lira.manifest.section.map(_.realm),
+         report.materialized.map(_(0).realm),
+         report.materialized.seek(_(0).realm == t"sjsir")
+           . let(_(1).entries.exists(_.path.text.s.endsWith(".sjsir"))))
+      . assert(_ == (List(t"jvm", t"sjsir"), List(t"jvm", t"sjsir"),
+          true))
 
     test(m"the discipline adapter atomizes tasty and holds binaries atomless"):
       val (tastyFiles, _) = compile(fixture)
@@ -204,11 +205,11 @@ object TastyDisciplineTests extends Suite(m"LIRA tasty/2 discipline tests"):
         (TreePath(t"fixture/$name"), data)
 
       val binary = (TreePath(t"fixture/Alpha.class"), Array.freeze(Array.allocate[Byte](4)))
-      val all = (content.stdlib :+ binary).to(List)
-      val context = Discipline.Context(t"jvm", classpath = libraryPaths.to(List))
+      val all = content :+ binary
+      val context = Discipline.Context(t"jvm", classpath = libraryPaths)
       val atomization = TastyDiscipline.atomize(all, context)
 
       (atomization.discipline,
-       atomization.atoms.stdlib.exists(_.key.s.startsWith("fixture.Overloads.f(")),
-       atomization.atoms.stdlib.exists(_.key.s.contains("Alpha.class")))
+       atomization.atoms.exists(_.key.s.startsWith("fixture.Overloads.f(")),
+       atomization.atoms.exists(_.key.s.contains("Alpha.class")))
     . assert(_ == (t"tasty/2", true, false))

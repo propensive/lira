@@ -41,7 +41,7 @@ import gossamer.*
 // By-name rather than `rudiments.*`: this file indexes a frozen `Data` array by `Int`
 // (`bytesEqual` below), which the wildcard's `Deindex` extension makes unresolvable.
 import revolution.Semver
-import rudiments.{distinct, filter, has, map, seek}
+import rudiments.{distinct, each, filter, has, map, seek}
 import stratiform.*
 import symbolism.*
 import turbulence.*
@@ -130,18 +130,14 @@ extends Tels.Resolution.Delegate:
     var found: Optional[Data] = Unset
     var candidates = 0
 
-    // The two loops below stop at the first hit, which needs a stepwise `Iterator`; the native
-    // `List` has no cursor of its own, so the traversal crosses through `stdlib` here.
-    val moduleIterator = modules.stdlib.iterator
-
-    while moduleIterator.hasNext && found.absent do
-      val releaseIterator = releasesOf(moduleIterator.next()).stdlib.iterator
-
-      while releaseIterator.hasNext && found.absent do
+    // The two traversals below stop working at the first hit: once `found` is set, no further
+    // module's releases are looked up and no further release is examined.
+    modules.each: module =>
+      if found.absent then releasesOf(module).each: release =>
         // Skip releases without a tels payload or failing verification
         // when sweeping; with a reference, failures still surface as
         // the disagreement check below.
-        safely(schemaBody(releaseIterator.next())) match
+        if found.absent then safely(schemaBody(release)) match
           case body: Data =>
             candidates += 1
             if serves(body, signature) then found = body
