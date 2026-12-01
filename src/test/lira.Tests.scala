@@ -66,7 +66,7 @@ object Tests extends Suite(m"LIRA tool tests"):
 
       // `Data` is an immutable array, so `==` on two of them is reference equality; compare the
       // bytes they hold.
-      def bytes(data: Optional[Data]): Optional[scala.List[Byte]] = data.let(_.stdlib.toList)
+      def bytes(data: Optional[Data]): Optional[List[Byte]] = data.let(_.to[List])
 
       test(m"The separator index is the newline that opens the `##` line"):
         val data = file(manifestText, payloadText)
@@ -94,13 +94,13 @@ object Tests extends Suite(m"LIRA tool tests"):
       test(m"Equal bytes hash equally"):
         val once = Store.manifestBytesHash(utf8Codepage.encoded(manifestText))
         val again = Store.manifestBytesHash(utf8Codepage.encoded(manifestText))
-        once.stdlib.toList == again.stdlib.toList
+        once.to[List] == again.to[List]
       . assert(_ == true)
 
       test(m"Different bytes hash differently"):
         val one = Store.manifestBytesHash(utf8Codepage.encoded(manifestText))
         val other = Store.manifestBytesHash(utf8Codepage.encoded(t"lira 1.0\n\nname other\n"))
-        one.stdlib.toList == other.stdlib.toList
+        one.to[List] == other.to[List]
       . assert(_ == false)
 
       test(m"The hash is a Blake3 digest, so 32 bytes wide"):
@@ -111,7 +111,7 @@ object Tests extends Suite(m"LIRA tool tests"):
       // `lira/1:manifest` domain, which hashes the canonical signing encoding instead.
       test(m"The domain prefix is applied, so this is not a bare Blake3 of the content"):
         val content = utf8Codepage.encoded(manifestText)
-        Store.manifestBytesHash(content).stdlib.toList == Blake3.hashOf(content).stdlib.toList
+        Store.manifestBytesHash(content).to[List] == Blake3.hashOf(content).to[List]
       . assert(_ == false)
 
     suite(m"Store layout (design/tool.md §2)"):
@@ -126,16 +126,16 @@ object Tests extends Suite(m"LIRA tool tests"):
       // are directory names in a store on disk, are exactly what §2 fixes (with the envelope's
       // second name from design/node.md §2) — a sixth tier, or a renamed one, should fail here
       // rather than pass by construction.
-      val tiers = scala.List
+      val tiers = List
         (Store.Tier.Manifest, Store.Tier.Payload, Store.Tier.PayloadBytes, Store.Tier.Blob,
          Store.Tier.Derivative)
 
       test(m"Tier directory names are the ones design/tool.md §2 fixes"):
         tiers.map(_.dirName)
-      . assert(_ == scala.List(t"manifest", t"payload", t"payload-bytes", t"blob", t"derivative"))
+      . assert(_ == List(t"manifest", t"payload", t"payload-bytes", t"blob", t"derivative"))
 
       test(m"Every tier has a distinct directory"):
-        tiers.map(_.dirName).toSet.size
+        tiers.map(_.dirName).to[Set].size
       . assert(_ == tiers.size)
 
     // `prune` (lira.LiraTool.scala) keeps files out of the help tree by testing `group.present`,
@@ -171,8 +171,8 @@ object Tests extends Suite(m"LIRA tool tests"):
       . assert(_ == true)
 
       test(m"A build id stands for its version"):
-        scala.List(SelfUpgrade.version(3000), SelfUpgrade.version(1002003))
-      . assert(_ == scala.List(t"0.3.0", t"1.2.3"))
+        List(SelfUpgrade.version(3000), SelfUpgrade.version(1002003))
+      . assert(_ == List(t"0.3.0", t"1.2.3"))
 
     suite(m"Object keys (design/node.md §2)"):
       val bytes = utf8Codepage.encoded(t"some bytes")
@@ -262,13 +262,13 @@ object Tests extends Suite(m"LIRA tool tests"):
       . assert(_ == (true, true, true))
 
     suite(m"Command surface (design/tool.md §5)"):
-      val subcommands = scala.List
+      val subcommands = List
         (lira.Verify, lira.Harvest, lira.Jar, lira.Assign, lira.Diff, lira.Delta, lira.AtomsCmd,
          lira.Id, lira.Add, lira.Cache, lira.Pin, lira.Unpin, lira.Gc, lira.Fsck, lira.Install,
          lira.Help, lira.Quit, lira.UpgradeCommand, lira.Serve, lira.Sync, lira.NodeCmd, lira.Key,
          lira.Publish, lira.Fetch)
 
-      val flags = scala.List[Flag](lira.Major, lira.Budget, lira.DeltaBlob, lira.Output, lira.Realm,
+      val flags = List[Flag](lira.Major, lira.Budget, lira.DeltaBlob, lira.Output, lira.Realm,
         lira.Classpath, lira.Only, lira.Owner, lira.Config, lira.Operator, lira.To, lira.From,
         lira.Writer)
 
@@ -277,19 +277,19 @@ object Tests extends Suite(m"LIRA tool tests"):
       . assert(_ == 0)
 
       test(m"Subcommand names are distinct"):
-        subcommands.map(_.name).toSet.size
+        subcommands.map(_.name).to[Set].size
       . assert(_ == subcommands.size)
 
       test(m"Flag names are distinct"):
-        flags.map(_.name).toSet.size
+        flags.map(_.name).to[Set].size
       . assert(_ == flags.size)
 
       test(m"No flag shares a name with a subcommand"):
-        flags.map(_.name).toSet.intersect(subcommands.map(_.name).toSet).size
+        flags.map(_.name).to[Set].intersect(subcommands.map(_.name).to[Set]).size
       . assert(_ == 0)
 
       test(m"The three groups of design/tool.md §5, and the node's, are all used"):
-        subcommands.flatMap(_.group.option).toSet.size
+        subcommands.map(_.group).compact.to[Set].size
       . assert(_ == 4)
 
     // Deterministic byte patterns with enough structure to match against, and no reliance on any

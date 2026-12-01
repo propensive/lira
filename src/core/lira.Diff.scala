@@ -34,8 +34,10 @@ package lira
 
 import soundness.*
 
+import dysasymptotics.linearSize
 import filesystemBackends.javaBaseFilesystem
 import logging.silentLogging
+import sortingAlgorithms.timsort
 import systems.javaBaseSystem
 import textSanitizers.strictSanitizer
 
@@ -83,22 +85,22 @@ private def diff(previous: Path on Local, next: Path on Local, blob: Optional[Te
       def version(lira: Lira): Text = lira.manifest.version.let { v => t"$v" }.or(t"development")
       t"${version(before)} -> ${version(after)}"
 
-    facts(scala.List
+    facts(List
       ( (t"module", after.manifest.module),
         (t"grade", gradeText(grade)),
-        (t"versions", versions) ) ++ sectionFacts(before, after))
+        (t"versions", versions) ) + sectionFacts(before, after))
 
     val disciplineIds =
-      (beforeReport.atomizations.stdlib.map(_.discipline)
-        ++ afterReport.atomizations.stdlib.map(_.discipline)).distinct.sortBy(_.s)
+      (beforeReport.atomizations.map(_.discipline)
+        + afterReport.atomizations.map(_.discipline)).distinct.order(_.s)
 
     var changes = 0
 
     disciplineIds.each: id =>
       val entries = compare(atoms(beforeReport, id), atoms(afterReport, id))
-      changes = changes + entries.stdlib.size
+      changes = changes + entries.size
 
-      if !entries.stdlib.isEmpty then
+      if !entries.nil then
         Out.println(t"$id")
         render(id, after.manifest, entries)
         Out.println(t"")
@@ -121,25 +123,24 @@ private def gradeText(grade: Grade): Text = grade match
 // Sections are keyed by (realm, integration) and every section of a release presents the same
 // atoms (↯/a.1.8), so a per-section atom listing would repeat itself; what a section *can* differ
 // in, and what a reader wants to know, is whether the release still carries the cell at all.
-private def sectionFacts(before: Lira, after: Lira): scala.List[(Text, Text)] =
-  def cells(release: Lira): scala.List[Text] =
-    release.manifest.section.stdlib.map: section =>
+private def sectionFacts(before: Lira, after: Lira): List[(Text, Text)] =
+  def cells(release: Lira): List[Text] =
+    release.manifest.section.map: section =>
       val realm: Text = section.realm
       val integration: Optional[Text] = section.integration
       integration.lay(realm) { id => t"$realm/$id" }
 
   val old = cells(before)
   val current = cells(after)
-  val added = current.filter { cell => !old.contains(cell) }
-  val removed = old.filter { cell => !current.contains(cell) }
+  val added = current.filter { cell => !old.has(cell) }
+  val removed = old.filter { cell => !current.has(cell) }
 
-  scala.List((t"sections", Text(current.mkString(", "))))
-    ++ (if added.isEmpty then scala.Nil else scala.List((t"gained", Text(added.mkString(", ")))))
-    ++ (if removed.isEmpty then scala.Nil else scala.List((t"lost", Text(removed.mkString(", ")))))
+  List((t"sections", current.join(t", ")))
+    + (if added.nil then List() else List((t"gained", added.join(t", "))))
+    + (if removed.nil then List() else List((t"lost", removed.join(t", "))))
 
 private def atoms(report: Verification.Report, discipline: Text): proscenium.List[Atom] =
-  report.atomizations.stdlib.find(_.discipline == discipline).map(_.atoms).getOrElse:
-    proscenium.List()
+  report.atomizations.seek(_.discipline == discipline).lay(proscenium.List[Atom]())(_.atoms)
 
 // Atoms compare by key: a key present on one side alone is an addition or a removal, and a key on
 // both whose value hash moved is a replacement — which for a rigid atom is a removal plus an
@@ -147,29 +148,25 @@ private def atoms(report: Verification.Report, discipline: Text): proscenium.Lis
 private def compare(before: proscenium.List[Atom], next: proscenium.List[Atom])
 :   proscenium.List[Entry] =
 
-  def index(atoms: proscenium.List[Atom]): scala.collection.immutable.Map[Text, Atom] =
-    scala.collection.immutable.Map.from(atoms.stdlib.map { atom => (atom.key, atom) })
+  def index(atoms: proscenium.List[Atom]): Map[Text, Atom] =
+    atoms.map { atom => (atom.key, atom) }.to[Map]
 
   val old = index(before)
   val current = index(next)
 
-  val entries = (old.keySet ++ current.keySet).toList.sortBy(_.s).flatMap: key =>
-    (old.get(key), current.get(key)) match
-      case (scala.None, scala.Some(atom)) => scala.List(Entry(key, atom.atomClass, Change.Added))
-      case (scala.Some(atom), scala.None) => scala.List(Entry(key, atom.atomClass, Change.Removed))
+  (old.keys.to[List] + current.keys.to[List]).distinct.order(_.s).flatMap: key =>
+    def added: List[Entry] =
+      current.at(key).lay(List[Entry]()) { atom => List(Entry(key, atom.atomClass, Change.Added)) }
 
-      case (scala.Some(atom), scala.Some(successor)) =>
-        if Lira.Hash.text(atom.valueHash) == Lira.Hash.text(successor.valueHash) then scala.Nil
+    old.at(key).lay(added): atom =>
+      current.at(key).lay(List(Entry(key, atom.atomClass, Change.Removed))): successor =>
+        if Lira.Hash.text(atom.valueHash) == Lira.Hash.text(successor.valueHash) then List()
         else if successor.atomClass == Atom.Class.Replaceable
-        then scala.List(Entry(key, successor.atomClass, Change.Replaced))
+        then List(Entry(key, successor.atomClass, Change.Replaced))
         else
-          scala.List
+          List
             ( Entry(key, atom.atomClass, Change.Removed),
               Entry(key, successor.atomClass, Change.Added) )
-
-      case _ => scala.Nil
-
-  proscenium.List.from(entries)
 
 // Grouped by owner, as the discipline that minted the keys decomposes them: a discipline whose
 // keys have no owner — `cheader/1`'s C identifiers, `capability/1`'s names — states no
