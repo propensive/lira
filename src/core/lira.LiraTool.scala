@@ -116,6 +116,8 @@ val Fsck =
 val Serve = Subcommand("serve", "run this machine as a node of its zone", group = NodeGroup)
 val Sync = Subcommand("sync", "fetch what a peer has published that this store lacks", group = NodeGroup)
 val NodeCmd = Subcommand("node", "manage the zone's admitted set (admit/retire/ls)", group = NodeGroup)
+val Publish = Subcommand("publish", "publish a file into a node's zone, printing its key", group = NodeGroup)
+val Fetch = Subcommand("fetch", "fetch an object by its key from a node into the store", group = NodeGroup)
 val Key = Subcommand("key", "generate a node, operator or writer key (gen)", group = NodeGroup)
 
 val Install =
@@ -136,17 +138,21 @@ val HiddenUpgrade =
 val Major = Flag[Unit]("major", false, Nil, "begin a new major series (a fresh lineage)")
 val Budget = Flag[Text]("budget", false, Nil, "byte budget for unpinned cached releases")
 val DeltaBlob = Flag[Text]("blob", false, Nil, "also write the delta blob to this path")
-val Output = Flag[Text]("out", false, Nil, "write the delta file to this path")
+val Output = Flag[Text]("out", false, Nil, "write the delta file, or the fetched object, to this path")
 val Realm = Flag[Text]("realm", false, Nil, "the realm to atomize a bare artifact in")
 val Classpath = Flag[Text]("classpath", false, Nil, "dependency classpath for membership keying")
 val Only = Flag[Text]("discipline", false, Nil, "restrict the listing to one discipline")
 val Owner = Flag[Text]("owner", false, Nil, "restrict the listing to keys with this prefix")
 val Config = Flag[Text]("config", false, Nil, "the node configuration file (default ~/.config/lira/node.tel)")
 val Operator = Flag[Text]("operator", false, Nil, "the operator key file that signs an admission record")
+val To = Flag[Text]("to", false, Nil, "the URL of the node to publish to (default: the parent zone)")
+val From = Flag[Text]("from", false, Nil, "the URL of the node to fetch from (default: the parent zone)")
+val Writer = Flag[Text]("writer", false, Nil, "the writer key file that signs a publication (default: the node key)")
 
 // Every flag lira declares that takes a value, and takes exactly one.
 private val valueFlags: scala.List[Flag] =
-  scala.List(Budget, DeltaBlob, Output, Realm, Classpath, Only, Owner, Config, Operator)
+  scala.List(Budget, DeltaBlob, Output, Realm, Classpath, Only, Owner, Config, Operator, To,
+      From, Writer)
 
 // The POSIX interpreter's own reading of the commandline. `arguments` is the raw list, flags and
 // all, so a command matching an exact arity would fail the moment a flag appeared among them;
@@ -324,6 +330,24 @@ object LiraTool uses parasite.threads, surveillance.Watcher:
 
         case Key() :: gen :: Pathname(file) :: Nil if gen() == t"gen" => execute(keyGen(file.encode))
 
+        case Publish() :: rest =>
+          val to = flagText(To, t"url")
+          val writer = flagText(Writer, t"key-file")
+          val config = flagText(Config, t"file")
+
+          rest match
+            case Pathname(file) :: Nil => execute(publishFile(file.encode, to, writer, config))
+            case _                     => execute(usage(usageHelp(), Exit.Fail(1)))
+
+        case Fetch() :: rest =>
+          val from = flagText(From, t"url")
+          val out = flagText(Output, t"file")
+          val config = flagText(Config, t"file")
+
+          rest match
+            case hash :: Nil => execute(fetchObject(hash(), from, out, config))
+            case _           => execute(usage(usageHelp(), Exit.Fail(1)))
+
         case Install() :: _           => execute(installCompletions())
         case Help() :: _              => execute(usage(usageHelp(), Exit.Ok))
         case Quit() :: _              => execute(quit())
@@ -391,6 +415,9 @@ private def usage(help: Optional[Help], exit: Exit)(using cli: Cli): Exit =
   Out.println(t"  node                     admit <public-key-file>|retire <fingerprint>|ls; admit and")
   Out.println(t"                           retire take --operator <key-file>")
   Out.println(t"  key                      gen <file>; writes <file> and <file>.pub")
+  Out.println(t"  publish                  a file; --to names the node and --writer the key that signs")
+  Out.println(t"  fetch                    a key, or a blob's bare hash; --from names the node and")
+  Out.println(t"                           --out a file to write, else the store path is printed")
   Out.println(t"")
   Out.println(t"A `+<tag>` argument to `harvest` sanctions that release as a major — a removal")
   Out.println(t"in the vendor's history — beginning a fresh lineage.")

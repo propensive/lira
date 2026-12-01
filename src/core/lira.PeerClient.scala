@@ -164,3 +164,14 @@ object PeerClient:
     scala.List
       ( Http.Header(t"lira-writer", writer.fingerprint),
         Http.Header(t"lira-writer-signature", writer.sign(Lines.bytes(key.text)).serialize[Hex]) )
+
+  // A writer's put of one object into a node's zone (design/node.md §5): the node's answer —
+  // a receipt on 201, 200 or 503, a reason otherwise — or nothing if it could not be reached.
+  def publish(url: Text, writer: NodeKey, key: ObjectKey, data: Data): Optional[Reply] =
+    put(t"$url${ZoneNode.objectPath(key)}", writerHeaders(writer, key), data)
+
+  // One object by key, accepted only if its bytes hash to the key: the node is trusted for
+  // nothing. A miss, an unreachable node and a wrong answer are all an absent object.
+  def fetch(url: Text, key: ObjectKey): Optional[Data] =
+    get(t"$url${ZoneNode.objectPath(key)}").let: reply =>
+      if reply.ok && key.verify(reply.body) then reply.body else Unset
