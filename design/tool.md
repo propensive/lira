@@ -77,6 +77,7 @@ store/
   manifest/aa/<hash>     raw manifest bytes (the head of the file, after the magic)
   payload/aa/<hash>      the compressed payload, whole, keyed by payload.hash (spec §8.4)
   blob/aa/<hash>         individual decompressed blobs, keyed under lira/1:blob
+  payload-bytes/aa/<hash> the same envelope under its own digest, lira/1:payload-bytes (node.md §2)
   derivative/aa/<hash>   canonical derivative artifacts, keyed under lira/1:derivative
   log/<directory>/       cached STHs, log records, consistency state, per directory
   coord/<directory>/<domain>/<name>   cached Release records (evidence-carrying; LRU + TTL)
@@ -466,10 +467,12 @@ carries a signature.
   blobs — an increment has no identity (↯/a.1.56), so the two are indistinguishable and equally
   good — and the caller verifies the result as a payload (↯/a.1.55), so a responder is trusted
   for nothing. Streaming transports only, as want/have.
-- **`SET-ROOT`** — a node commits its published set as a Merkle tree over the sorted object
-  hashes it serves, and answers difference queries against the root. Mirrors sync by root
-  comparison plus want/have for the difference. This is the third Merkle structure of
-  principle 5, with its own domain tags, `lira/1:set-leaf` and `lira/1:set-node` (spec §7.1).
+- **`SET-ROOT`** — a node commits its published set as a Merkle structure over its object
+  keys and answers difference queries against the root. Mirrors sync by root comparison plus
+  want/have for the difference. This is the third Merkle structure of principle 5, with its
+  own domain tags, `lira/1:set-leaf` and `lira/1:set-node` (spec §7.1); its concrete form — a
+  hash-prefix trie — and the whole of the host role's network face are in
+  [`node.md`](node.md).
 - **Log operations** — `HEAD`, `PROOF`, bulk ranges: exactly distribution.md §§6–7, not
   restated here.
 
