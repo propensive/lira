@@ -32,7 +32,6 @@
                                                                                                   */
 package lira
 
-import scala.collection.immutable.List as SList
 import scala.jdk.CollectionConverters.*
 
 import anticipation.*
@@ -41,6 +40,8 @@ import fulminate.*
 import gossamer.*
 import rudiments.*
 import vacuous.*
+
+import rudiments.sortingAlgorithms.timsort
 
 // Harvesters for host-contract surfaces (`jsig.md` §6): readers that turn the artifacts host
 // vendors already publish into the content trees a `.lira` host contract carries.
@@ -81,7 +82,7 @@ object CtSym:
         if slash > 0 then name.substring(0, slash).nn.foreach: char =>
           decode(char).let { release => found += release }
 
-      found.toList.to(List)
+      found.to(List)
 
     finally zip.close()
 
@@ -107,9 +108,8 @@ object CtSym:
           += ((TreePath(Text(inner)), data))
 
 
-    List.from:
-      grouped.toList.sortBy(_(0)).map: (module, entries) =>
-        (Text(module), entries.toList.to(List))
+    grouped.to(List).order(_(0)).map: (module, entries) =>
+      (Text(module), entries.to(List))
 
   // The signature surface of one release: every `.sig` entry present in it, with the release
   // codes stripped from the path, so the tree reads `java.base/java/lang/Object.sig`.
@@ -140,7 +140,7 @@ object CtSym:
             stream.close()
             entries += ((TreePath(Text(inner)), Array.unsafeFrozen(bytes)))
 
-      entries.toList.to(List)
+      entries.to(List)
 
     finally zip.close()
 
@@ -170,7 +170,7 @@ object HostTree:
       val bytes = java.nio.file.Files.readAllBytes(root).nn
       entries += ((TreePath(Text(root.getFileName.nn.toString)), Array.unsafeFrozen(bytes)))
 
-    List.from(entries.toList.sortBy(_(0).text.s))
+    entries.to(List).order(_(0).text.s)
 
 // A stub jar — `android.jar` for one API level, or any signature-bearing archive — read into
 // the content tree a host contract carries.
@@ -195,6 +195,6 @@ object HostArchive:
           stream.close()
           entries += ((TreePath(Text(name)), Array.unsafeFrozen(bytes)))
 
-      entries.toList.to(List)
+      entries.to(List)
 
     finally zip.close()

@@ -34,6 +34,9 @@ package lira
 
 import soundness.*
 
+import dysasymptotics.linearSize
+import sortingAlgorithms.timsort
+
 // The foreign-surface disciplines (`dts/1`, `webidl/1`, `wit/1`, `cheader/1` and
 // `kotlin-metadata/1`), moved from Soundness's xenophile suite with the disciplines themselves.
 object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline tests"):
@@ -54,8 +57,8 @@ object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline te
     def atomize(source: Text): Atomization =
       DtsDiscipline.atomize(content(source), Discipline.Context(t"jvm"))
 
-    def keys(source: Text): scala.List[Text] =
-      atomize(source).atoms.stdlib.map(_.key).sortBy(_.s)
+    def keys(source: Text): List[Text] =
+      atomize(source).atoms.map(_.key).order(_.s)
 
     def grade(before: Text, after: Text): Grade =
       Grade.between(List(atomize(before)), List(atomize(after)))
@@ -84,17 +87,17 @@ object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline te
 
     test(m"each exported declaration and each member yields an atom"):
       keys(baseline)
-    . assert(_ == scala.List(t"Client", t"Client#id", t"Client#send", t"Handle", t"connect"))
+    . assert(_ == List(t"Client", t"Client#id", t"Client#send", t"Handle", t"connect"))
 
     test(m"an unexported declaration is not part of the contract"):
       keys(t"export interface A { x: number; }\ninterface Hidden { y: number; }")
-    . assert(_ == scala.List(t"A", t"A#x"))
+    . assert(_ == List(t"A", t"A#x"))
 
     test(m"atomization is deterministic"):
-      def once(): scala.List[(Text, Text)] =
-        atomize(baseline).atoms.stdlib
+      def once(): List[(Text, Text)] =
+        atomize(baseline).atoms
         . map { atom => (atom.key, atom.valueHash.serialize[Hex]) }
-        . sortBy(_(0).s)
+        . order(_(0).s)
 
       once() == once()
     . assert(identity)
@@ -121,7 +124,7 @@ object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline te
 
     test(m"the added member is nonetheless an atom of its own"):
       keys(t"export interface A { x: number; y: number; }")
-    . assert(_ == scala.List(t"A", t"A#x", t"A#y"))
+    . assert(_ == List(t"A", t"A#x", t"A#y"))
 
     test(m"adding a whole interface is a minor change"):
       grade(t"export interface A { x: number; }",
@@ -143,7 +146,7 @@ object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline te
 
     test(m"changing a declaration's namespace changes its key"):
       keys(t"export declare namespace a { interface X { y: number; } }")
-    . assert(_ == scala.List(t"a.X", t"a.X#y"))
+    . assert(_ == List(t"a.X", t"a.X#y"))
 
     test(m"an unreadable declaration file is an atomization error"):
       import errorDiagnostics.stackTracesDiagnostics
@@ -161,8 +164,8 @@ object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline te
       val registry = Discipline.Registry(List(DtsDiscipline))
       val js = List((TreePath(t"lib/index.js"), Array.freeze(Array.allocate[Byte](1))))
 
-      registry.atomize(js, Discipline.Context(t"jvm")).stdlib.map(_.discipline)
-    . assert(_ == scala.List(t"opaque/1"))
+      registry.atomize(js, Discipline.Context(t"jvm")).map(_.discipline)
+    . assert(_ == List(t"opaque/1"))
 
   def webIdlDisciplineTests(): Unit =
     import strategies.throwUnsafely
@@ -173,8 +176,8 @@ object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline te
     def atomize(source: Text): Atomization =
       WebIdlDiscipline.atomize(content(source), Discipline.Context(t"host"))
 
-    def keys(source: Text): scala.List[Text] =
-      atomize(source).atoms.stdlib.map(_.key).sortBy(_.s)
+    def keys(source: Text): List[Text] =
+      atomize(source).atoms.map(_.key).order(_.s)
 
     def grade(before: Text, after: Text): Grade =
       Grade.between(List(atomize(before)), List(atomize(after)))
@@ -203,7 +206,7 @@ object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline te
 
       test(m"declarations, members, fields and values yield atoms"):
         keys(baseline)
-      . assert(_ == scala.List(t"Direction", t"Direction#down", t"Direction#up", t"Options",
+      . assert(_ == List(t"Direction", t"Direction#down", t"Direction#up", t"Options",
           t"Options#retries", t"Widget", t"Widget#name", t"Widget#render(s32)"))
 
       test(m"adding an interface member is a minor for callers"):
@@ -239,7 +242,7 @@ object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline te
               |""".s.stripMargin.tt
 
         keys(mixed)
-      . assert(_ == scala.List(t"Base", t"Base#extra()"))
+      . assert(_ == List(t"Base", t"Base#extra()"))
 
       test(m"a partial interface in another file completes its target"):
         val split = List(
@@ -249,17 +252,17 @@ object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline te
            Array.unsafeFrozen(t"partial interface W { attribute long x; };".s
               .getBytes("UTF-8").nn)))
 
-        WebIdlDiscipline.atomize(split, Discipline.Context(t"host")).atoms.stdlib.map(_.key)
-        . sortBy(_.s)
-      . assert(_ == scala.List(t"W", t"W#x"))
+        WebIdlDiscipline.atomize(split, Discipline.Context(t"host")).atoms.map(_.key)
+        . order(_.s)
+      . assert(_ == List(t"W", t"W#x"))
 
       test(m"exposure scopes are part of the key"):
         keys(t"[Exposed=(Window,Worker)] interface Scoped {};")
-      . assert(_ == scala.List(t"Scoped[Window,Worker]"))
+      . assert(_ == List(t"Scoped[Window,Worker]"))
 
       test(m"identically-shaped members of different interfaces do not alias"):
         val twins = t"interface A { attribute long x; };\ninterface B { attribute long x; };"
-        val atoms = atomize(twins).atoms.stdlib
+        val atoms = atomize(twins).atoms
 
         atoms.map { atom => Lira.Hash.text(atom.valueHash) }.distinct.size
         == atoms.size
@@ -269,8 +272,8 @@ object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline te
         val one = atomize(t"interface U { attribute (long or DOMString) x; };")
         val two = atomize(t"interface U { attribute (DOMString or long) x; };")
 
-        one.atoms.stdlib.map { atom => Lira.Hash.text(atom.valueHash) }
-        == two.atoms.stdlib.map { atom => Lira.Hash.text(atom.valueHash) }
+        one.atoms.map { atom => Lira.Hash.text(atom.valueHash) }
+        == two.atoms.map { atom => Lira.Hash.text(atom.valueHash) }
       . assert(identity)
 
       test(m"an unsupported construct is an atomization error"):
@@ -285,7 +288,7 @@ object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline te
         val stream = getClass.getResourceAsStream("/xenophile/dom.idl").nn
         val bytes = stream.readAllBytes().nn
         stream.close()
-        atomize(Text(String(bytes, "UTF-8"))).atoms.stdlib.size
+        atomize(Text(String(bytes, "UTF-8"))).atoms.size
       . assert(_ > 50)
 
   def witDisciplineTests(): Unit =
@@ -297,8 +300,8 @@ object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline te
     def atomize(source: Text): Atomization =
       WitDiscipline.atomize(content(source), Discipline.Context(t"host"))
 
-    def keys(source: Text): scala.List[Text] =
-      atomize(source).atoms.stdlib.map(_.key).sortBy(_.s)
+    def keys(source: Text): List[Text] =
+      atomize(source).atoms.map(_.key).order(_.s)
 
     def grade(before: Text, after: Text): Grade =
       Grade.between(List(atomize(before)), List(atomize(after)))
@@ -330,7 +333,7 @@ object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline te
 
       test(m"interfaces, items and worlds yield package-qualified atoms"):
         keys(baseline)
-      . assert(_ == scala.List(
+      . assert(_ == List(
           t"wasi:random/host@0.2.0",
           t"wasi:random/host@0.2.0#import wasi:random/random@0.2.0",
           t"wasi:random/random@0.2.0",
@@ -374,7 +377,7 @@ object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline te
           .replace("-> id;", "-> key;").nn.tt
 
         val hashes = { (source: Text) =>
-          atomize(source).atoms.stdlib
+          atomize(source).atoms
           . filter(_.key == t"a:pkg/two#get")
           . map { atom => Lira.Hash.text(atom.valueHash) }
         }
@@ -396,7 +399,7 @@ object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline te
         val unstable = gated.s.replace("@since(version = 0.2.1)",
             "@unstable(feature = fancy)").nn.tt
 
-        val accepted = atomize(gated).atoms.stdlib.exists(_.key == t"a:pkg/one#get")
+        val accepted = atomize(gated).atoms.exists(_.key == t"a:pkg/one#get")
 
         val refused =
           capture[Discipline.Error](atomize(unstable)).reason match
@@ -420,7 +423,7 @@ object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline te
         val stream = getClass.getResourceAsStream("/xenophile/api.wit").nn
         val bytes = stream.readAllBytes().nn
         stream.close()
-        atomize(Text(String(bytes, "UTF-8"))).atoms.stdlib.size
+        atomize(Text(String(bytes, "UTF-8"))).atoms.size
       . assert(_ > 10)
 
   def cheaderDisciplineTests(): Unit =
@@ -432,12 +435,12 @@ object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline te
     def atomize(source: Text): Atomization =
       CHeaderDiscipline.atomize(content(source), Discipline.Context(t"host"))
 
-    def keys(source: Text): scala.List[Text] =
-      atomize(source).atoms.stdlib.map(_.key).sortBy(_.s)
+    def keys(source: Text): List[Text] =
+      atomize(source).atoms.map(_.key).order(_.s)
 
     def hashOf(source: Text, key: Text): Optional[Text] =
-      atomize(source).atoms.stdlib.find(_.key == key)
-      . map { atom => Lira.Hash.text(atom.valueHash) }.getOrElse(Unset)
+      atomize(source).atoms.seek(_.key == key)
+      . let { atom => Lira.Hash.text(atom.valueHash) }
 
     def grade(before: Text, after: Text): Grade =
       Grade.between(List(atomize(before)), List(atomize(after)))
@@ -461,7 +464,7 @@ object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline te
 
       test(m"declarations are keyed by bare name"):
         keys(baseline)
-      . assert(_ == scala.List(t"Direction", t"Point", t"add", t"strlen"))
+      . assert(_ == List(t"Direction", t"Point", t"add", t"strlen"))
 
       test(m"adding a declaration is minor and removing one is major"):
         val grown = t"${baseline}double pow(double base, double exponent);"
@@ -508,8 +511,8 @@ object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline te
         val stream = getClass.getResourceAsStream("/xenophile/library.h").nn
         val bytes = stream.readAllBytes().nn
         stream.close()
-        atomize(Text(String(bytes, "UTF-8"))).atoms.stdlib.map(_.key).sortBy(_.s)
-      . assert(_.contains(t"HMAC") == false)
+        atomize(Text(String(bytes, "UTF-8"))).atoms.map(_.key).order(_.s)
+      . assert(_.has(t"HMAC") == false)
 
       test(m"the openssl header atomizes with its functions keyed by symbol"):
         // The header lives in enigmatic's resources; where it is absent from this suite's
@@ -519,7 +522,7 @@ object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline te
         if stream == null then true else
           val bytes = stream.nn.readAllBytes().nn
           stream.nn.close()
-          atomize(Text(String(bytes, "UTF-8"))).atoms.stdlib.exists(_.key == t"RAND_bytes")
+          atomize(Text(String(bytes, "UTF-8"))).atoms.exists(_.key == t"RAND_bytes")
       . assert(_ == true)
 
   def kotlinMetadataDisciplineTests(): Unit =
@@ -552,39 +555,39 @@ object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline te
       . assert(_ == (true, false, false))
 
       test(m"a data class atomizes its members, constructor and class atom"):
-        val keys = atomize(t"kotlin.Pair").atoms.stdlib.map(_.key)
+        val keys = atomize(t"kotlin.Pair").atoms.map(_.key)
 
-        (keys.contains(t"kotlin.Pair"),
-         keys.contains(t"kotlin.Pair.first"),
+        (keys.has(t"kotlin.Pair"),
+         keys.has(t"kotlin.Pair.first"),
          keys.exists(_.s.startsWith("kotlin.Pair#component1(")),
          keys.exists(_.s.startsWith("kotlin.Pair#constructor(")))
       . assert(_ == (true, true, true, true))
 
       test(m"parameter types carry nullability marks in the key"):
-        atomize(t"kotlin.Pair").atoms.stdlib.map(_.key.s)
+        atomize(t"kotlin.Pair").atoms.map(_.key.s)
         . exists { key => key.startsWith("kotlin.Pair#constructor(") }
       . assert(identity)
 
       test(m"suspend functions are atomized rather than dropped"):
         // `kotlin.sequences.SequenceScope` is the canonical suspend surface: `yield` is a
         // suspend function, and the whole point of this discipline is that it is visible.
-        atomize(t"kotlin.sequences.SequenceScope").atoms.stdlib.map(_.key.s)
+        atomize(t"kotlin.sequences.SequenceScope").atoms.map(_.key.s)
         . exists(_.startsWith("kotlin.sequences.SequenceScope#yield("))
       . assert(identity)
 
       test(m"an enum class atomizes with its class atom"):
-        atomize(t"kotlin.DeprecationLevel").atoms.stdlib.map(_.key)
-        . contains(t"kotlin.DeprecationLevel")
+        atomize(t"kotlin.DeprecationLevel").atoms.map(_.key)
+        . has(t"kotlin.DeprecationLevel")
       . assert(identity)
 
       test(m"atomization is deterministic"):
-        val one = atomize(t"kotlin.Pair").atoms.stdlib.map { a => Lira.Hash.text(a.valueHash) }
-        val two = atomize(t"kotlin.Pair").atoms.stdlib.map { a => Lira.Hash.text(a.valueHash) }
+        val one = atomize(t"kotlin.Pair").atoms.map { a => Lira.Hash.text(a.valueHash) }
+        val two = atomize(t"kotlin.Pair").atoms.map { a => Lira.Hash.text(a.valueHash) }
         one == two
       . assert(identity)
 
       test(m"identically-shaped members of different classes do not alias"):
-        val atoms = atomize(t"kotlin.Pair", t"kotlin.Triple").atoms.stdlib
+        val atoms = atomize(t"kotlin.Pair", t"kotlin.Triple").atoms
         atoms.map { atom => Lira.Hash.text(atom.valueHash) }.distinct.size == atoms.size
       . assert(identity)
 
@@ -592,5 +595,5 @@ object ForeignDisciplineTests extends Suite(m"LIRA foreign-surface discipline te
         val registry = Discipline.Registry(List(KotlinMetadataDiscipline))
         val mixed = content(t"kotlin.Pair") 
 
-        registry.atomize(mixed, Discipline.Context(t"jvm")).stdlib.map(_.discipline)
-      . assert(_ == scala.List(t"kotlin-metadata/1"))
+        registry.atomize(mixed, Discipline.Context(t"jvm")).map(_.discipline)
+      . assert(_ == List(t"kotlin-metadata/1"))

@@ -120,4 +120,4 @@ object HostContracts:
       results += ((release.tag, bytes))
       previous = atomizations
 
-    results.toList.to(List)
+    results.to(List)

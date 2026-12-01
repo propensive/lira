@@ -35,13 +35,16 @@ package lira
 import java.nio.file.{Files, Paths}
 
 import scala.jdk.CollectionConverters.IteratorHasAsScala
+import scala.unsafeExceptions.canThrowAny
 
 import soundness.*
 import galilei.Linux.pathOnLinux
 
 import alphabets.hexLowerCase
+import dysasymptotics.linearSize
 import logging.silentLogging
 import probates.cancelProbate
+import sortingAlgorithms.timsort
 import strategies.throwUnsafely
 import systems.javaBaseSystem
 import temporaryDirectories.systemTemporaryDirectory
@@ -119,45 +122,45 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
       val root = Paths.get(out.s).nn
 
       val content = Files.walk(root).nn.iterator.nn.asScala
-        . to(scala.List)
+        . to(List)
         . filter { path => path.toString.endsWith(".class") }
-        . sortBy(_.toString)
+        . order(_.toString)
         . map: path =>
             val name = Text(root.relativize(path).nn.toString)
             (TreePath(name), Array.unsafeFrozen(Files.readAllBytes(path).nn))
 
-      (content.to(List), out)
+      (content, out)
 
     def atomize(base: Text, derived: Text, api: Text, holder: Text = holder): Atomization =
       val (content, out) = compile(base, derived, api, holder)
       ClassfileDiscipline.atomize(content, Discipline.Context(t"jvm", classpath = List(out)))
 
-    def listing(atomization: Atomization): scala.List[(Text, Text)] =
-      atomization.atoms.stdlib
+    def listing(atomization: Atomization): List[(Text, Text)] =
+      atomization.atoms
       . map { atom => (atom.key, atom.valueHash.serialize[Hex]) }
-      . sortBy(_(0).s)
+      . order(_(0).s)
 
     lazy val baseline = atomize(base, derived, api)
-    lazy val keys = listing(baseline).map(_(0).s).toSet
+    lazy val keys = listing(baseline).map(_(0).s).to[Set]
 
     test(m"a compiled fixture yields a nonempty atom listing"):
-      baseline.atoms.stdlib.size
+      baseline.atoms.size
     . assert(_ > 0)
 
     test(m"each compiled class yields a class atom"):
-      (keys.contains("fixture/Base"), keys.contains("fixture/Derived"), keys.contains("fixture/Api"))
+      (keys.has("fixture/Base"), keys.has("fixture/Derived"), keys.has("fixture/Api"))
     . assert(_ == (true, true, true))
 
     test(m"a declared method yields a member atom keyed by its owner"):
-      keys.contains("fixture/Base#inherited:()I")
+      keys.has("fixture/Base#inherited:()I")
     . assert(identity)
 
     test(m"membership keying presents an inherited method under the subclass"):
-      keys.contains("fixture/Derived#inherited:()I")
+      keys.has("fixture/Derived#inherited:()I")
     . assert(identity)
 
     test(m"membership keying presents an inherited protected method too"):
-      keys.contains("fixture/Derived#guarded:()I")
+      keys.has("fixture/Derived#guarded:()I")
     . assert(identity)
 
     test(m"a private method is not consumer surface and yields no atom"):
@@ -165,12 +168,12 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
     . assert(_ == false)
 
     test(m"a constructor is not inherited by the subclass"):
-      keys.contains("fixture/Derived#<init>:()V") && !keys.contains("fixture/Derived#Base:()V")
+      keys.has("fixture/Derived#<init>:()V") && !keys.has("fixture/Derived#Base:()V")
     . assert(identity)
 
     test(m"an inherited member's atom differs in value from the declared one"):
-      val table = listing(baseline).toMap
-      table.get(t"fixture/Base#inherited:()I") != table.get(t"fixture/Derived#inherited:()I")
+      val table = listing(baseline).to[Map]
+      table.at(t"fixture/Base#inherited:()I") != table.at(t"fixture/Derived#inherited:()I")
     . assert(identity)
 
     // A constant presents through the subclass too, and javac will have inlined `Derived.CONSTANT`
@@ -229,17 +232,17 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
       val registry = Discipline.Registry(List(ClassfileDiscipline))
       val context = Discipline.Context(t"sjsir", classpath = List(out))
 
-      registry.atomize(content, context).stdlib.map(_.discipline)
-    . assert(_ == scala.List(t"opaque/1"))
+      registry.atomize(content, context).map(_.discipline)
+    . assert(_ == List(t"opaque/1"))
 
     test(m"a registry listing the discipline first atomizes the classfiles"):
       val (content, out) = compile(base, derived, api)
       val registry = Discipline.Registry(List(ClassfileDiscipline))
       val context = Discipline.Context(t"jvm", classpath = List(out))
 
-      registry.atomize(content, context).stdlib.map: atomization =>
-        (atomization.discipline, atomization.atoms.stdlib.size > 0)
-    . assert(_ == scala.List((t"classfile/1", true)))
+      registry.atomize(content, context).map: atomization =>
+        (atomization.discipline, atomization.atoms.size > 0)
+    . assert(_ == List((t"classfile/1", true)))
 
   def jvmProfileTests(): Unit =
 
@@ -254,14 +257,14 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
       val root = Paths.get(out.s).nn
 
       val content = Files.walk(root).nn.iterator.nn.asScala
-        . to(scala.List)
+        . to(List)
         . filter { path => path.toString.endsWith(".class") }
-        . sortBy(_.toString)
+        . order(_.toString)
         . map: path =>
             val name = Text(root.relativize(path).nn.toString)
             (TreePath(name), Array.unsafeFrozen(Files.readAllBytes(path).nn))
 
-      (content.to(List), out)
+      (content, out)
 
     def evidence(base: Text, derived: Text, api: Text, holder: Text = holder) =
       val (content, out) = compile(base, derived, api, holder)
@@ -275,8 +278,8 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
 
     val before = evidence(base, derived, api)
 
-    def violations(base2: Text, derived2: Text, api2: Text): scala.List[Text] =
-      JvmProfile.check(before, evidence(base2, derived2, api2)).stdlib.map(_.detail)
+    def violations(base2: Text, derived2: Text, api2: Text): List[Text] =
+      JvmProfile.check(before, evidence(base2, derived2, api2)).map(_.detail)
 
     test(m"the profile certifies linkage and nothing else"):
       (JvmProfile.id, JvmProfile.certifies)
@@ -284,12 +287,12 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
 
     test(m"an unchanged release violates no linkage predicate"):
       violations(base, derived, api)
-    . assert(_.isEmpty)
+    . assert(_.nil)
 
     test(m"adding a concrete method violates no linkage predicate"):
       val added = t"public int added() { return 9; }\n  public int inherited"
       violations(edit(base, t"public int inherited", added), derived, api)
-    . assert(_.isEmpty)
+    . assert(_.nil)
 
     test(m"removing a presented method is a linkage violation"):
       violations(edit(base, t"protected int guarded() { return 2; }", t""), derived, api)
@@ -299,20 +302,20 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
 
     test(m"narrowing accessibility is a linkage violation"):
       violations(edit(base, t"protected int guarded", t"private int guarded"), derived, api)
-    . assert(_.nonEmpty)
+    . assert(!_.nil)
 
     test(m"changing a method's return type is a linkage violation"):
       violations(edit(base, t"public int inherited() { return 1; }",
           t"public long inherited() { return 1; }"), derived, api)
-    . assert(_.nonEmpty)
+    . assert(!_.nil)
 
     test(m"a changed constant is reported apart from the linkage predicates"):
       val changed = edit(base, t"CONSTANT = 7", t"CONSTANT = 8")
 
       (violations(changed, derived, api),
-       JvmProfile.constants(before, evidence(changed, derived, api)).stdlib)
-    . assert(_ == (scala.List(),
-        scala.List(t"fixture/Base.CONSTANT:I", t"fixture/Derived.CONSTANT:I")))
+       JvmProfile.constants(before, evidence(changed, derived, api)))
+    . assert(_ == (List(),
+        List(t"fixture/Base.CONSTANT:I", t"fixture/Derived.CONSTANT:I")))
 
     // Appendix D.1's second bullet, made executable: a change can break recompilation while
     // leaving linkage untouched. Tightening a class's type-parameter bound rewrites its generic
@@ -324,8 +327,8 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
       val bounded = edit(holder, t"class Holder<T>", t"class Holder<T extends Number>")
 
       (Grade.between(List(atomize(base, derived, api)), List(atomize(base, derived, api, bounded))),
-       JvmProfile.check(before, evidence(base, derived, api, bounded)).stdlib)
-    . assert(_ == (Grade.Major, scala.List()))
+       JvmProfile.check(before, evidence(base, derived, api, bounded)))
+    . assert(_ == (Grade.Major, List()))
 
     // The audit (↯/a.1.28 and ↯/a.1.30) is what turns a finding into a verdict about the release.
 
@@ -346,15 +349,15 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
 
       val after = evidence(edit(base, t"protected int guarded() { return 2; }", t""), derived, api)
 
-      EcosystemProfile.audit(registry, declared, before, after).unchecked.stdlib
-    . assert(_ == scala.List())
+      EcosystemProfile.audit(registry, declared, before, after).unchecked
+    . assert(_ == List())
 
     test(m"a declared profile with no implementation is reported, not rejected"):
       val registry = EcosystemProfile.Registry(List(JvmProfile))
       val declared = List(Lira.Manifest.Profile(t"unknown/1"))
 
-      EcosystemProfile.audit(registry, declared, before, before).unchecked.stdlib
-    . assert(_ == scala.List(t"unknown/1"))
+      EcosystemProfile.audit(registry, declared, before, before).unchecked
+    . assert(_ == List(t"unknown/1"))
 
     test(m"a violation at an uncertified level is the profile's defect, ↯/a.1.28"):
       val broken = new EcosystemProfile:
@@ -388,17 +391,17 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
       val tooled = release(t"alpha", List(Lira.Manifest.Tool(t"scala", t"3.9.0")))
       val bare = release(t"beta", List())
 
-      JvmProfile.coherence(List(tooled, bare)).stdlib.map(_.s.takeWhile(_ != ' '))
-    . assert(_ == scala.List("beta"))
+      JvmProfile.coherence(List(tooled, bare)).map(_.s.takeWhile(_ != ' '))
+    . assert(_ == List("beta"))
 
     test(m"changed constants surface through the audit's advisory channel"):
       val registry = EcosystemProfile.Registry(List(JvmProfile))
       val declared = List(Lira.Manifest.Profile(t"jvm/1"))
       val after = evidence(edit(base, t"CONSTANT = 7", t"CONSTANT = 8"), derived, api)
 
-      EcosystemProfile.audit(registry, declared, before, after).advisories.stdlib
+      EcosystemProfile.audit(registry, declared, before, after).advisories
     . assert: advisories =>
-        advisories.length == 2
+        advisories.size == 2
           && advisories.all(_.s.contains("changed value"))
 
     // --- jsig/1 and host contracts ------------------------------------------------------------
@@ -422,9 +425,9 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
       // `jsig/1` must not — the presented set simply lacks what the boundary hides.
       val atoms = JsigDiscipline.atomize(derivedOnly, Discipline.Context(t"host")).atoms
 
-      (atoms.stdlib.exists(_.key == t"fixture/Derived"),
-       atoms.stdlib.exists(_.key.s.startsWith("fixture/Derived#")),
-       atoms.stdlib.exists(_.key.s.startsWith("fixture/Base")))
+      (atoms.exists(_.key == t"fixture/Derived"),
+       atoms.exists(_.key.s.startsWith("fixture/Derived#")),
+       atoms.exists(_.key.s.startsWith("fixture/Base")))
     . assert(_ == (true, true, false))
 
     test(m"host contract sequences derive versions, lineages and tags"):
@@ -445,18 +448,18 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
         List(Lira.Manifest.Tool(t"jsig-harvest", t"0.1")),
         allowMajor = { tag => tag == t"jdk-19" })
 
-      val parsed = liras.stdlib.map { (tag, bytes) => (tag, Lira.read(bytes)) }
+      val parsed = liras.map { (tag, bytes) => (tag, Lira.read(bytes)) }
       parsed.foreach { (_, lira) => Verification.install(lira) }
 
       val versions = parsed.map: (_, lira) =>
         lira.manifest.version.let { v => s"${v.major}.${v.minor}.${v.patch}" }.or("")
 
       (versions,
-       parsed.map { (_, lira) => lira.manifest.lineage.stdlib.size },
-       parsed.flatMap { (_, lira) => lira.manifest.tag.stdlib },
-       parsed.forall { (_, lira) => lira.manifest.hostContract })
-    . assert(_ == (scala.List("0.1.0", "0.2.0", "0.3.0"), scala.List(1, 2, 1),
-        scala.List(t"jdk-17", t"jdk-18", t"jdk-19"), true))
+       parsed.map { (_, lira) => lira.manifest.lineage.size },
+       parsed.flatMap { (_, lira) => lira.manifest.tag },
+       parsed.all { (_, lira) => lira.manifest.hostContract })
+    . assert(_ == (List("0.1.0", "0.2.0", "0.3.0"), List(1, 2, 1),
+        List(t"jdk-17", t"jdk-18", t"jdk-19"), true))
 
     test(m"an unsanctioned major refuses the sequence, ↯/a.1.10"):
       val (v1, _) = compile(base, derived, api)
@@ -476,19 +479,19 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
     test(m"ct.sym harvests a verifiable, tagged jdk contract"):
       CtSym.location().lay(true): path =>
         val releases = CtSym.releases(path)
-        val earliest = releases.stdlib.head
+        val earliest = releases.head.assume
         val surface = CtSym.surface(path, earliest, prefix = t"java.base/java/lang/")
         val tag = Text(s"jdk-$earliest")
 
         val liras = HostContracts.assemble(t"jdk", List(HostRelease(tag, surface)),
           List(Lira.Manifest.Tool(t"jsig-harvest", t"0.1")))
 
-        val lira = Lira.read(liras.stdlib.head(1))
+        val lira = Lira.read(liras.head.assume(1))
         Verification.install(lira)
 
-        releases.stdlib.size >= 2
-          && surface.stdlib.size > 20
-          && lira.manifest.tag.stdlib == scala.List(tag)
+        releases.size >= 2
+          && surface.size > 20
+          && lira.manifest.tag == List(tag)
           && lira.manifest.hostContract
     . assert(_ == true)
 
@@ -513,9 +516,9 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
     test(m"references spell membership keys and exclude the content's own classes"):
       val refs = UsedSets.references(consumerContent(base, consumerOld))
 
-      (refs.stdlib.contains(t"fixture/Base#inherited:()I"),
-       refs.stdlib.contains(t"java/lang/Object"),
-       refs.stdlib.exists(_.s.startsWith("fixture/Consumer")))
+      (refs.has(t"fixture/Base#inherited:()I"),
+       refs.has(t"java/lang/Object"),
+       refs.exists(_.s.startsWith("fixture/Consumer")))
     . assert(_ == (true, true, false))
 
     test(m"resolution splits a contract's atoms from foreign references"):
@@ -524,9 +527,9 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
       val (matched, unmatched) = UsedSets.resolve(
           UsedSets.references(consumerContent(base, consumerOld)), listing)
 
-      (matched.stdlib.nonEmpty,
-       unmatched.stdlib.contains(t"java/lang/Object"),
-       unmatched.stdlib.exists(_.s.startsWith("fixture/Base")))
+      (!matched.nil,
+       unmatched.has(t"java/lang/Object"),
+       unmatched.exists(_.s.startsWith("fixture/Base")))
     . assert(_ == (true, true, false))
 
     test(m"the uses blob round-trips its resolved hashes"):
@@ -536,8 +539,8 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
       val (usesBlob, _) = UsedSets.uses(t"fixture-host", content, listing)
       val (matched, _) = UsedSets.resolve(UsedSets.references(content), listing)
 
-      UsesBlob.decode(usesBlob)(1).stdlib.map { hash => Lira.Hash.text(hash) }.toSet
-      == matched.stdlib.map { hash => Lira.Hash.text(hash) }.toSet
+      UsesBlob.decode(usesBlob)(1).map { hash => Lira.Hash.text(hash) }.to[Set]
+      == matched.map { hash => Lira.Hash.text(hash) }.to[Set]
     . assert(identity)
 
     test(m"a computed used-set decides host satisfaction by spanning"):
@@ -553,15 +556,15 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
         List(HostRelease(t"v1", v1), HostRelease(t"v2", v2)),
         List(Lira.Manifest.Tool(t"jsig-harvest", t"0.1")))
 
-      val v1Manifest = Lira.read(contracts.stdlib.head(1)).manifest
-      val v2Manifest = Lira.read(contracts.stdlib.last(1)).manifest
+      val v1Manifest = Lira.read(contracts.head.assume(1)).manifest
+      val v2Manifest = Lira.read(contracts.last.assume(1)).manifest
 
       val v1Listing = JsigDiscipline.atomize(v1, Discipline.Context(t"host"))
       val v2Listing = JsigDiscipline.atomize(v2, Discipline.Context(t"host"))
 
       // Both consumers compiled against, and resolved against, the v2 surface; the question is
       // whether the *older* contract release satisfies each, and only their used-sets differ.
-      val snap2 = v2Manifest.lineage.stdlib.last
+      val snap2 = v2Manifest.lineage.last.assume
       val markerOld = blob(encode(t"uses-old"))
       val markerNew = blob(encode(t"uses-new"))
 
@@ -598,7 +601,7 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
         Buildpath(List(library(markerOld)))
         . validate(t"jvm", contracts = List(v1Manifest), atoms = contractAtoms,
             used = lookup(markerOld, oldUses))
-        . stdlib.isEmpty
+        . nil
 
       import errorDiagnostics.stackTracesDiagnostics
 
@@ -614,14 +617,14 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
 
     test(m"fixture references resolve against a harvested jdk surface"):
       CtSym.location().lay(true): path =>
-        val release = CtSym.releases(path).stdlib.head
+        val release = CtSym.releases(path).head.assume
         val surface = CtSym.surface(path, release, prefix = t"java.base/java/lang/")
         val listing = JsigDiscipline.atomize(surface, Discipline.Context(t"host"))
 
         val (matched, unmatched) = UsedSets.resolve(
             UsedSets.references(consumerContent(base, consumerOld)), listing)
 
-        matched.stdlib.nonEmpty && !unmatched.stdlib.contains(t"java/lang/Object")
+        !matched.nil && !unmatched.has(t"java/lang/Object")
     . assert(_ == true)
 
     test(m"references partition across per-module contract listings"):
@@ -640,24 +643,24 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
       val (parts, remainder) = UsedSets.partition(
           UsedSets.references(consumerContent(base, consumer)), contracts)
 
-      (parts.stdlib.map(_(0)),
-       parts.stdlib.forall { part => part(1).stdlib.nonEmpty },
-       remainder.stdlib.contains(t"java/lang/Object"))
-    . assert(_ == (scala.List(t"mod.base", t"mod.api"), true, true))
+      (parts.map(_(0)),
+       parts.all { part => !part(1).nil },
+       remainder.has(t"java/lang/Object"))
+    . assert(_ == (List(t"mod.base", t"mod.api"), true, true))
 
     test(m"ct.sym partitions a release by platform module"):
       CtSym.location().lay(true): path =>
-        val release = CtSym.releases(path).stdlib.head
+        val release = CtSym.releases(path).head.assume
         val modules = CtSym.modules(path, release)
-        val names = modules.stdlib.map(_(0))
+        val names = modules.map(_(0))
 
         // The module segment is stripped; what remains under `java.base` need not all be
         // `java/*` (internal packages ride in ct.sym too), but none may still carry the
         // module prefix.
-        val stripped = modules.stdlib.find(_(0) == t"java.base").map: pair =>
-          pair(1).stdlib.exists { entry => entry(0).text.s.startsWith("java/lang/") }
-            && !pair(1).stdlib.exists { entry => entry(0).text.s.startsWith("java.base/") }
-        . getOrElse(false)
+        val stripped = modules.seek(_(0) == t"java.base").let: pair =>
+          pair(1).exists { entry => entry(0).text.s.startsWith("java/lang/") }
+            && !pair(1).exists { entry => entry(0).text.s.startsWith("java.base/") }
+        . or(false)
 
-        names.contains(t"java.base") && names.length > 5 && stripped
+        names.has(t"java.base") && names.size > 5 && stripped
     . assert(_ == true)
