@@ -791,9 +791,11 @@ object Lira:
     def hash(blobStream: Data): Lira.Hash = Lira.Hash(Lira.Hash.Domain.Blob, blobStream)
 
     def decompress(compressed: Data, length: Long, declaredHash: Lira.Hash): Data raises Lira.Error =
-      val result =
-        try compressed.decompress[Brotli] catch case error: Exception =>
-          abort(Lira.Error(Reason.MalformedPayload(t"the payload does not decompress")))
+      val decompressed: Optional[Data] =
+        try safely(compressed.decompress[Brotli]) catch case error: Exception => Unset
+
+      val result = decompressed.or:
+        abort(Lira.Error(Reason.MalformedPayload(t"the payload does not decompress")))
 
       if result.length.toLong != length then abort(Lira.Error(Reason.PayloadLength(length)))
       if hash(result) != declaredHash then abort(Lira.Error(Reason.PayloadHash))
