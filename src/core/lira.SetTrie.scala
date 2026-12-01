@@ -67,43 +67,44 @@ object SetTrie:
 
     // The wire form of a branch: its sixteen child hashes, 512 bytes, which is also what its
     // own hash covers.
-    def encode(children: scala.Vector[Optional[Node]]): Data =
+    def encode(children: Sequence[Optional[Node]]): Data =
       val buffer = Array.allocate[Byte](fanout*hashSize)
 
-      children.zipWithIndex.foreach: (child, index) =>
-        buffer.place(child.let(_.hash).or(zeros), 0, index*hashSize, hashSize)
+      children.indexed.each: (child, index) =>
+        buffer.place(child.let(_.hash).or(zeros), 0, index.n0*hashSize, hashSize)
 
       Array.freeze(buffer)
 
-    def branch(children: scala.Vector[Optional[Node]]): Branch =
+    def branch(children: Sequence[Optional[Node]]): Branch =
       Branch(children, Store.domainHash(nodeDomain, encode(children)))
 
     // Reads a branch's wire form back into its child hashes; `Unset` for a wrong length.
-    def childHashes(encoded: Data): Optional[scala.List[Text]] =
+    def childHashes(encoded: Data): Optional[List[Text]] =
       if encoded.length != fanout*hashSize then Unset else
-        scala.List.tabulate(fanout): index =>
+        List.tabulate(fanout): index =>
           val buffer = Array.allocate[Byte](hashSize)
           buffer.place(encoded, index*hashSize, 0, hashSize)
           Array.freeze(buffer).serialize[Hex]
 
   enum Node(val hash: Data):
     case Leaf(key: ObjectKey, leafHash: Data) extends Node(leafHash)
-    case Branch(children: scala.Vector[Optional[Node]], branchHash: Data) extends Node(branchHash)
+    case Branch(children: Sequence[Optional[Node]], branchHash: Data) extends Node(branchHash)
 
     def hex: Text = hash.serialize[Hex]
 
-    def keys: scala.List[ObjectKey] = this match
-      case Leaf(key, _)         => scala.List(key)
-      case Branch(children, _)  => children.toList.flatMap(_.let(_.keys).or(scala.List()))
+    def keys: List[ObjectKey] = this match
+      case Leaf(key, _)         => List(key)
+      case Branch(children, _)  => children.to[List].flatMap(_.let(_.keys).or(List()))
 
     def size: Int = this match
       case Leaf(_, _)          => 1
-      case Branch(children, _) => children.map(_.let(_.size).or(0)).sum
+      case Branch(children, _) => children.map(_.let(_.size).or(0)).total
 
   // The child slot a leaf hash occupies at a depth: its `depth`th hex digit.
   def slot(leafHex: Text, depth: Int): Int = Character.digit(leafHex.s.charAt(depth), 16)
 
-  private val empty: scala.Vector[Optional[Node]] = scala.Vector.fill(fanout)(Unset)
+  // A branch with no children yet.
+  val empty: Sequence[Optional[Node]] = List.fill[Optional[Node]](fanout)(Unset).to[Sequence]
 
   private def insert(node: Optional[Node], leaf: Node.Leaf, depth: Int): Node = node match
     case Unset =>
@@ -115,17 +116,17 @@ object SetTrie:
         // Two leaves share this subtree: push both down until their hashes diverge.
         val first = insert(Unset, existing, depth + 1)
         val index = slot(existing.hex, depth)
-        val children = empty.updated(index, first)
+        val children = empty.define(index.z, first)
         val index2 = slot(leaf.hex, depth)
 
-        if index == index2 then Node.branch(children.updated(index, insert(first, leaf, depth + 1)))
-        else Node.branch(children.updated(index2, leaf))
+        if index == index2 then Node.branch(children.define(index.z, insert(first, leaf, depth + 1)))
+        else Node.branch(children.define(index2.z, leaf))
 
     case Node.Branch(children, _) =>
       val index = slot(leaf.hex, depth)
-      Node.branch(children.updated(index, insert(children(index), leaf, depth + 1)))
+      Node.branch(children.define(index.z, insert(children.at(index.z), leaf, depth + 1)))
 
-  def apply(): SetTrie = new SetTrie(Unset, scala.collection.immutable.Map())
+  def apply(): SetTrie = new SetTrie(Unset, Map())
 
   private def child(parent: Path on Linux, name: Text): Path on Linux =
     unsafely(t"${parent.encode}/$name".as[Path on Linux])
@@ -146,10 +147,11 @@ object SetTrie:
     val dir = child(setDir(store), t"leaves")
 
     if !dir.existent() then SetTrie() else
-      val keys = dir.children.stdlib.flatMap(_.children.stdlib).flatMap: path =>
-        ObjectKey.parse(path.read[Data].utf8).option.toList
+      val keys: List[Optional[ObjectKey]] =
+        dir.children.flatMap(_.children).map { path => ObjectKey.parse(path.read[Data].utf8) }
+        . to[List]
 
-      build(keys)
+      build(keys.compact)
 
   // Loads the saved trie by walking from `set/root`; any missing or mismatching node falls
   // back to a rebuild from the leaves.
@@ -166,7 +168,7 @@ object SetTrie:
 
           if nodeFile.existent() then
             Node.childHashes(nodeFile.read[Data]).let: hashes =>
-              val branch = Node.branch(scala.Vector.from(hashes.map(walk)))
+              val branch = Node.branch(hashes.map(walk).to[Sequence])
               if branch.hex == hex then branch else Unset
           else if leafFile.existent() then
             ObjectKey.parse(leafFile.read[Data].utf8).let(Node.leaf).let: leaf =>
@@ -182,15 +184,15 @@ object SetTrie:
           val trie = build(node.keys)
           if trie.rootHex == rootHex then trie else rebuild(store)
 
-  def build(keys: Iterable[ObjectKey]): SetTrie = keys.foldLeft(SetTrie())(_.insert(_))
+  def build(keys: List[ObjectKey]): SetTrie = keys.fold(SetTrie())(_.insert(_))
 
   // The keys `theirs` commits to that `ours` does not: the pure form of the descent a node runs
   // against a peer (design/node.md §5), walked here over two in-memory tries.
-  def missing(theirs: SetTrie, ours: SetTrie): scala.List[ObjectKey] =
-    def walk(a: Optional[Node], b: Optional[Node]): scala.List[ObjectKey] = (a, b) match
-      case (Unset, _)                               => scala.List()
-      case (a: Node, b: Node) if a.hex == b.hex     => scala.List()
-      case (Node.Branch(as, _), Node.Branch(bs, _)) => as.zip(bs).toList.flatMap(walk)
+  def missing(theirs: SetTrie, ours: SetTrie): List[ObjectKey] =
+    def walk(a: Optional[Node], b: Optional[Node]): List[ObjectKey] = (a, b) match
+      case (Unset, _)                               => List()
+      case (a: Node, b: Node) if a.hex == b.hex     => List()
+      case (Node.Branch(as, _), Node.Branch(bs, _)) => as.zip(bs).to[List].flatMap { (a, b) => walk(a, b) }
       case (a: Node, _)                             => a.keys.filter(!ours.contains(_))
 
     walk(theirs.root, ours.root)
@@ -199,14 +201,14 @@ object SetTrie:
 // way through a descent from an earlier root still finds what it asks for.
 class SetTrie
   ( val root:  Optional[SetTrie.Node],
-    val index: scala.collection.immutable.Map[Text, SetTrie.Node] ):
+    val index: Map[Text, SetTrie.Node] ):
 
   import SetTrie.*
 
   def rootHex: Text = root.let(_.hex).or(zerosHex)
   def size: Int = root.let(_.size).or(0)
-  def keys: scala.List[ObjectKey] = root.let(_.keys).or(scala.List())
-  def node(hex: Text): Optional[Node] = index.get(hex).getOrElse(Unset)
+  def keys: List[ObjectKey] = root.let(_.keys).or(List())
+  def node(hex: Text): Optional[Node] = index.at(hex)
 
   def contains(key: ObjectKey): Boolean =
     val leafHex = leafHash(key).serialize[Hex]
@@ -214,7 +216,7 @@ class SetTrie
     def descend(node: Optional[Node], depth: Int): Boolean = node match
       case Unset                    => false
       case Node.Leaf(found, _)      => found == key
-      case Node.Branch(children, _) => descend(children(slot(leafHex, depth)), depth + 1)
+      case Node.Branch(children, _) => descend(children.at(slot(leafHex, depth).z), depth + 1)
 
     descend(root, 0)
 
@@ -223,18 +225,18 @@ class SetTrie
       val leaf = Node.leaf(key)
       val newRoot = SetTrie.insert(root, leaf, 0)
 
-      type Index = scala.collection.immutable.Map[Text, Node]
+      type Index = Map[Text, Node]
 
       // Index the nodes on the new path (and the pushed-down leaf's new branches).
       def collect(node: Optional[Node], map: Index): Index = node match
         case Unset => map
 
         case node: Node =>
-          if map.contains(node.hex) then map else node match
-            case Node.Leaf(_, _) => map.updated(node.hex, node)
+          if map.defines(node.hex) then map else node match
+            case Node.Leaf(_, _) => map.define(node.hex, node)
 
             case Node.Branch(children, _) =>
-              children.foldLeft(map.updated(node.hex, node)) { (map, child) => collect(child, map) }
+              children.fold(map.define(node.hex, node)) { (map, child) => collect(child, map) }
 
       new SetTrie(newRoot, collect(newRoot, index))
 
@@ -242,7 +244,7 @@ class SetTrie
   // content-addressed under `set/nodes/`, leaves (as key text) under `set/leaves/`. The leaves
   // are the record of what this zone has published, so a rebuild reads them, never the tiers.
   def save(store: Store): Unit raises Io.Error =
-    index.values.foreach:
+    index.values.each:
       case Node.Leaf(key, hash) =>
         val target = SetTrie.leafPath(store, hash.serialize[Hex])
         if !target.existent() then write(target, codepages.utf8Codepage.encoded(key.text))

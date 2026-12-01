@@ -207,9 +207,8 @@ class Store(val root: Path on Linux):
 
   // Every self-verifying object the store holds, as wire keys.
   def keys(): List[ObjectKey] raises Io.Error =
-    List.from:
-      ObjectKey.Domain.all.flatMap: domain =>
-        objects(domain.tier).stdlib.map { path => ObjectKey(domain, path.name) }
+    ObjectKey.Domain.all.flatMap: domain =>
+      objects(domain.tier).map { path => ObjectKey(domain, path.name) }
 
   // The decompressed blob stream of a release, verified against the manifest's declared
   // length and hash on every read.

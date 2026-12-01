@@ -35,6 +35,7 @@ package lira
 import soundness.*
 
 import alphabets.hexLowerCase
+import dysasymptotics.linearSize
 import filesystemBackends.javaBaseFilesystem
 import filesystemOptions.createParents
 import filesystemOptions.deleteRecursively
@@ -42,6 +43,7 @@ import filesystemOptions.moveAtomically
 import filesystemOptions.overwritePreexisting
 import filesystemOptions.preserveSymlinks
 import logging.silentLogging
+import sortingAlgorithms.timsort
 
 // The admitted set of a zone (design/node.md §4): operator-signed `admit` and `retire` records,
 // a two-phase set whose members are the quorum denominator. A record is the exact bytes of its
@@ -69,12 +71,12 @@ object Admission:
     :   Text =
 
       val lines =
-        scala.List(t"admission 1", t"kind ${kind.text}", t"node $node") ++
-        publicKey.let { key => scala.List(t"key ${key.serialize[Hex]}") }.or(scala.List()) ++
-        scala.List(t"issued $issued", t"operator $operator") ++
-        zone.let { zone => scala.List(t"zone $zone") }.or(scala.List())
+        List[Optional[Text]]
+          ( t"admission 1", t"kind ${kind.text}", t"node $node",
+            publicKey.let { key => t"key ${key.serialize[Hex]}" }, t"issued $issued",
+            t"operator $operator", zone.let { zone => t"zone $zone" } )
 
-      lines.map { line => t"$line\n" }.foldLeft(t"")(_ + _)
+      lines.compact.map { line => t"$line\n" }.join
 
     def make
       ( kind:      Kind,
@@ -93,31 +95,25 @@ object Admission:
     // byte for byte.
     def parse(text: Text): Optional[Record] =
       val lines = Lines.of(text)
-      val bodyLines = lines.takeWhile { line => Lines.split(line)(0) != t"signature" }
-      val signatureLine = lines.drop(bodyLines.length).headOption
+      val bodyLines = lines.keep { line => Lines.split(line)(0) != t"signature" }
+      val signatureLine: Optional[Text] = lines.skip(bodyLines.size).head
 
-      def kindOf(text: Text): Option[Kind] =
-        if text == t"admit" then Some(Kind.Admit)
-        else if text == t"retire" then Some(Kind.Retire)
-        else None
+      def kindOf(text: Text): Optional[Kind] =
+        if text == t"admit" then Kind.Admit else if text == t"retire" then Kind.Retire else Unset
 
-      signatureLine.flatMap { line => Lines.hex(Lines.split(line)(1)).option }.map: signature =>
-        val fields = bodyLines.map(Lines.split).toMap
-        val bodyText = bodyLines.map { line => t"$line\n" }.foldLeft(t"")(_ + _)
+      // A field named twice has its last value.
+      val pairs = bodyLines.map(Lines.split).reverse
+      def field(name: Text): Optional[Text] = pairs.seek(_(0) == name).let(_(1))
+      val bodyText = bodyLines.map { line => t"$line\n" }.join
 
-        for
-          kindText <- fields.get(t"kind")
-          kind     <- kindOf(kindText)
-          node     <- fields.get(t"node")
-          issued   <- fields.get(t"issued").flatMap(Lines.long(_).option)
-          operator <- fields.get(t"operator")
-                   if fields.get(t"admission").contains(t"1")
-        yield
-          val key = fields.get(t"key").flatMap(Lines.hex(_).option).getOrElse(Unset)
-          val zone = fields.get(t"zone").getOrElse(Unset)
-          Record(kind, node, key, issued, operator, zone, Lines.bytes(bodyText), signature)
-
-      . flatten.getOrElse(Unset)
+      signatureLine.let { line => Lines.hex(Lines.split(line)(1)) }.let: signature =>
+        if field(t"admission") != t"1" then Unset else
+          field(t"kind").let(kindOf).let: kind =>
+            field(t"node").let: node =>
+              field(t"issued").let(Lines.long).let: issued =>
+                field(t"operator").let: operator =>
+                  Record(kind, node, field(t"key").let(Lines.hex), issued, operator, field(t"zone"),
+                      Lines.bytes(bodyText), signature)
 
   case class Record
     ( kind:      Kind,
@@ -137,19 +133,19 @@ object Admission:
       NodeKey.fingerprint(operatorKey) == operator && NodeKey.verify(body, signature, operatorKey)
 
   object Set:
-    val empty: Set = Set(scala.List())
+    val empty: Set = Set(List())
 
     def parse(text: Text): Set =
       // A record begins at each `admission 1` line and runs to the next; lines before the first
       // belong to no record.
-      val chunks = Lines.of(text).foldLeft(scala.List[scala.List[Text]]()): (chunks, line) =>
-        if line == t"admission 1" then scala.List(line) :: chunks
-        else if chunks.isEmpty then chunks
-        else (line :: chunks.head) :: chunks.tail
+      val chunks = Lines.of(text).fold(List[List[Text]]()): (chunks, line) =>
+        if line == t"admission 1" then List(line) :: chunks else chunks match
+          case chunk :: earlier => (line :: chunk) :: earlier
+          case _                => chunks
 
       Set:
-        chunks.reverse.flatMap: chunk =>
-          Record.parse(chunk.reverse.map { line => t"$line\n" }.foldLeft(t"")(_ + _)).option.toList
+        chunks.reverse.map { chunk => Record.parse(chunk.reverse.map { line => t"$line\n" }.join) }
+        . compact
 
     def load(path: Path on Linux): Set raises Io.Error =
       if path.existent() then parse(path.read[Data].utf8) else empty
@@ -158,38 +154,40 @@ object Admission:
       Lines.write(path, Lines.bytes(set.render))
 
   // A set renders as its records one after another; each begins with `admission 1`.
-  case class Set(records: scala.List[Record]):
+  case class Set(records: List[Record]):
     lazy val genesis: Optional[Record] =
       records.filter { record => record.kind == Kind.Admit && record.zone.absent }
-        . sortBy(_.issued).headOption.getOrElse(Unset)
+      . order(_.issued).head
 
     lazy val zone: Optional[Text] = genesis.let(_.id)
 
     // Retire wins over admit (two-phase); a retired node can be re-admitted only by a later
     // admit, so the comparison is by time of issue.
-    lazy val members: scala.collection.immutable.Map[Text, Data] =
-      records.groupBy(_.node).flatMap: (node, history) =>
-        history.sortBy(_.issued).lastOption match
-          case Some(record) if record.kind == Kind.Admit =>
-            history.flatMap(_.publicKey.option).lastOption.map { key => (node, key) }
+    lazy val members: Map[Text, Data] =
+      val admitted: List[Optional[(Text, Data)]] = records.map(_.node).distinct.map: node =>
+        val history = records.filter(_.node == node).order(_.issued)
 
-          case _ =>
-            None
+        history.last.let: record =>
+          if record.kind != Kind.Admit then Unset
+          else history.map(_.publicKey).compact.last.let { key => (node, key) }
 
-    def member(node: Text): Boolean = members.contains(node)
+      val present: List[(Text, Data)] = admitted.compact
+      present.to[Map]
+
+    def member(node: Text): Boolean = members.defines(node)
     def quorum: Int = members.size/2 + 1
 
     def merge(other: Set): Set =
-      val known = records.map(_.id).toSet
-      Set(records ++ other.records.filter { record => !known.contains(record.id) })
+      val known = records.map(_.id).to[soundness.Set]
+      Set(records + other.records.filter { record => !known.has(record.id) })
 
     // Keeps only records signed by a configured operator and belonging to this set's zone.
-    def verified(operators: scala.List[Data]): Set =
-      val signed = records.filter { record => operators.exists(record.verifies) }
+    def verified(operators: List[Data]): Set =
+      val signed = records.filter { record => operators.seek { key => record.verifies(key) }.present }
       val zone = Set(signed).zone
 
       Set:
         signed.filter: record =>
           record.zone.absent && zone == record.id || record.zone == zone
 
-    def render: Text = records.map(_.render).foldLeft(t"")(_ + _)
+    def render: Text = records.map(_.render).join

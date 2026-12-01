@@ -39,6 +39,7 @@ import proscenium.{List, Nil}
 
 import alphabets.hexLowerCase
 import codepages.utf8Codepage
+import dysasymptotics.linearSize
 import strategies.throwUnsafely
 
 // Tests for the parts of the tool that are decidable from their arguments alone: the §5.2 byte
@@ -205,7 +206,7 @@ object Tests extends Suite(m"LIRA tool tests"):
       def key(n: Int): ObjectKey =
         ObjectKey.of(ObjectKey.Domain.Blob, utf8Codepage.encoded(t"object $n"))
 
-      val keys = scala.List.tabulate(40)(key)
+      val keys = List.tabulate(40)(key)
       val trie = SetTrie.build(keys)
 
       test(m"The empty trie's root is thirty-two zero bytes"):
@@ -217,7 +218,7 @@ object Tests extends Suite(m"LIRA tool tests"):
       . assert { pair => pair(0) == pair(1) }
 
       test(m"Every inserted key is found; absent keys are not"):
-        (keys.forall(trie.contains), trie.contains(key(99)))
+        (keys.all(trie.contains), trie.contains(key(99)))
       . assert(_ == (true, false))
 
       test(m"Inserting a held key changes nothing"):
@@ -226,11 +227,11 @@ object Tests extends Suite(m"LIRA tool tests"):
 
       test(m"Sets differing in one key differ at the root"):
         SetTrie.build(keys).rootHex
-      . assert(_ != SetTrie.build(keys.drop(1)).rootHex)
+      . assert(_ != SetTrie.build(keys.skip(1)).rootHex)
 
       test(m"The size and keys are the set's"):
-        (trie.size, trie.keys.toSet)
-      . assert(_ == (40, keys.toSet))
+        (trie.size, trie.keys.to[Set])
+      . assert(_ == (40, keys.to[Set]))
 
       test(m"A branch's hash recomputes from its encoding"):
         trie.root match
@@ -242,22 +243,22 @@ object Tests extends Suite(m"LIRA tool tests"):
       test(m"The index serves every node of the current tree by hash"):
         trie.root match
           case branch: SetTrie.Node.Branch =>
-            branch.children.forall { child => child.let { node => trie.node(node.hex) == node }.or(true) }
+            branch.children.all { child => child.let { node => trie.node(node.hex) == node }.or(true) }
           case _ => false
       . assert(identity)
 
       test(m"The missing keys between two tries are exactly the difference"):
-        val ours = SetTrie.build(keys.take(25))
-        val theirs = SetTrie.build(keys.drop(10))
-        SetTrie.missing(theirs, ours).toSet
-      . assert(_ == keys.drop(25).toSet)
+        val ours = SetTrie.build(keys.keep(25))
+        val theirs = SetTrie.build(keys.skip(10))
+        SetTrie.missing(theirs, ours).to[Set]
+      . assert(_ == keys.skip(25).to[Set])
 
       test(m"The trie survives a save and load through a store"):
         val root = java.nio.file.Files.createTempDirectory("lira-trie").nn.toString.tt
         val store = Store(root.as[Path on Linux])
         trie.save(store)
         val loaded = SetTrie.load(store)
-        (loaded.rootHex == trie.rootHex, loaded.keys.toSet == keys.toSet, SetTrie.rebuild(store).rootHex == trie.rootHex)
+        (loaded.rootHex == trie.rootHex, loaded.keys.to[Set] == keys.to[Set], SetTrie.rebuild(store).rootHex == trie.rootHex)
       . assert(_ == (true, true, true))
 
     suite(m"Command surface (design/tool.md §5)"):

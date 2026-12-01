@@ -45,12 +45,12 @@ import alphabets.hexLowerCase
 object ObjectKey:
   object Domain:
     // No predef, so the cases are listed rather than taken from `values` (an `Array`).
-    val all: scala.List[Domain] = scala.List(ManifestBytes, PayloadBytes, Blob, Derivative)
+    val all: List[Domain] = List(ManifestBytes, PayloadBytes, Blob, Derivative)
 
-    def parse(text: Text): Optional[Domain] = all.find(_.text == text).getOrElse(Unset)
+    def parse(text: Text): Optional[Domain] = all.seek(_.text == text)
 
     // The self-verifying tiers, in their wire domains; `Store.Tier.Payload` has none.
-    def ofTier(tier: Store.Tier): Optional[Domain] = all.find(_.tier == tier).getOrElse(Unset)
+    def ofTier(tier: Store.Tier): Optional[Domain] = all.seek(_.tier == tier)
 
   enum Domain(val text: Text, val tier: Store.Tier):
     case ManifestBytes extends Domain(t"lira/1:manifest-bytes", Store.Tier.Manifest)

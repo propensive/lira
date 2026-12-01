@@ -58,7 +58,7 @@ object PeerClient:
   // effect (coaxial_jvm.scala), so a peer that accepts a connection and then says nothing holds
   // the request forever. `timeout` here is what bounds that, and NodeTests holds it to it.
   private def request
-    ( url: Text, method: Http.Method, headers: scala.List[Http.Header], body: Data )
+    ( url: Text, method: Http.Method, headers: List[Http.Header], body: Data )
   :   Optional[Reply] =
 
     try
@@ -138,13 +138,13 @@ object PeerClient:
       finally socket.close()
     catch case _: Exception => Unset
 
-  def get(url: Text): Optional[Reply] = request(url, Http.Get, scala.List(), Data())
-  def head(url: Text): Optional[Reply] = request(url, Http.Head, scala.List(), Data())
+  def get(url: Text): Optional[Reply] = request(url, Http.Get, List(), Data())
+  def head(url: Text): Optional[Reply] = request(url, Http.Head, List(), Data())
 
-  def put(url: Text, headers: scala.List[Http.Header], body: Data): Optional[Reply] =
+  def put(url: Text, headers: List[Http.Header], body: Data): Optional[Reply] =
     request(url, Http.Put, headers, body)
 
-  def post(url: Text, headers: scala.List[Http.Header], body: Data): Optional[Reply] =
+  def post(url: Text, headers: List[Http.Header], body: Data): Optional[Reply] =
     request(url, Http.Post, headers, body)
 
   // The signed peer headers: the node proves it holds the admitted key by signing the method,
@@ -155,18 +155,18 @@ object PeerClient:
     Lines.bytes(t"$method $path\n$time\n$bodyHash")
 
   def peerHeaders(identity: NodeKey, method: Text, path: Text, body: Data)
-  :   scala.List[Http.Header] =
+  :   List[Http.Header] =
 
     val time = now().long
     val signature = identity.sign(signingInput(method, path, time, body))
 
-    scala.List
+    List
       ( Http.Header(t"lira-node", identity.fingerprint),
         Http.Header(t"lira-time", t"$time"),
         Http.Header(t"lira-signature", signature.serialize[Hex]) )
 
-  def writerHeaders(writer: NodeKey, key: ObjectKey): scala.List[Http.Header] =
-    scala.List
+  def writerHeaders(writer: NodeKey, key: ObjectKey): List[Http.Header] =
+    List
       ( Http.Header(t"lira-writer", writer.fingerprint),
         Http.Header(t"lira-writer-signature", writer.sign(Lines.bytes(key.text)).serialize[Hex]) )
 

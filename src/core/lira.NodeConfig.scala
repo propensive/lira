@@ -35,6 +35,7 @@ package lira
 import soundness.*
 
 import alphabets.hexLowerCase
+import dysasymptotics.linearSize
 import filesystemBackends.javaBaseFilesystem
 import filesystemOptions.createParents
 import filesystemOptions.deleteRecursively
@@ -51,8 +52,8 @@ case class NodeError(detail: Text)(using Diagnostics) extends Error(m"node: $det
 // Small text helpers shared by the node's files: every message and record on the wire is
 // keyword-led lines (design/node.md §4), valid TEL text, rendered and read here by hand.
 object Lines:
-  def of(text: Text): scala.List[Text] =
-    text.cut(t"\n").stdlib.toList.filter(_.length > 0)
+  def of(text: Text): List[Text] =
+    text.cut(t"\n").filter(_.length > 0)
 
   // `keyword rest-of-line`; a keyword alone has an empty value.
   def split(line: Text): (Text, Text) =
@@ -61,8 +62,8 @@ object Lines:
     trimmed.offsetOf(t" ").lay((trimmed, t"")): space =>
       (trimmed.keep(space.n0), trimmed.skip(space.n0 + 1).trim)
 
-  def words(text: Text): scala.List[Text] =
-    text.sub(t"\t", t" ").cut(t" ").stdlib.toList.filter(_.length > 0)
+  def words(text: Text): List[Text] =
+    text.sub(t"\t", t" ").cut(t" ").filter(_.length > 0)
 
   def hex(text: Text): Optional[Data] = safely(text.deserialize[Hex])
 
@@ -138,11 +139,11 @@ object NodeConfig:
 
     var listen = t"0.0.0.0"
     var port = defaultPort
-    var advertise = scala.List[Text]()
+    var advertise = List[Text]()
     var keyFile = child(dir, t"node.key")
-    var seeds = scala.List[Text]()
-    var operators = scala.List[Data]()
-    var writers = scala.List[Data]()
+    var seeds = List[Text]()
+    var operators = List[Data]()
+    var writers = List[Data]()
     var parent: Optional[(Text, Text)] = Unset
     var putTimeout = 10000L
     var gossipInterval = 15000L
@@ -158,18 +159,18 @@ object NodeConfig:
       else number(value, t"duration")
 
     def listenLine(value: Text, line: Text): Unit = Lines.words(value) match
-      case scala.List(host, portText) =>
+      case List(host, portText) =>
         listen = host
         port = number(portText, t"port").toInt
 
-      case scala.List(host) =>
+      case List(host) =>
         listen = host
 
       case _ =>
         abort(NodeError(t"bad listen line: $line"))
 
     def parentLine(value: Text, line: Text): Unit = Lines.words(value) match
-      case scala.List(url, zone) => parent = (url, zone)
+      case List(url, zone) => parent = (url, zone)
       case _                     => abort(NodeError(t"bad parent line: $line"))
 
     Lines.of(path.read[Data].utf8).each: line =>
@@ -195,11 +196,11 @@ object NodeConfig:
 case class NodeConfig
   ( listen:         Text,
     port:           Int,
-    advertise:      scala.List[Text],
+    advertise:      List[Text],
     keyFile:        Path on Linux,
-    seeds:          scala.List[Text],
-    operators:      scala.List[Data],
-    writers:        scala.List[Data],
+    seeds:          List[Text],
+    operators:      List[Data],
+    writers:        List[Data],
     parent:         Optional[(Text, Text)],
     putTimeout:     Long,
     gossipInterval: Long,
