@@ -125,7 +125,7 @@ object JvmProfile extends EcosystemProfile:
       if manifest.toolchain.nil
       then violate(t"the release records no toolchain, so TASTy readability cannot be checked")
 
-    violations.toList.to(List)
+    violations.to(List)
 
   // D.2, predicate 3: `static final` constant values that javac may already have inlined into
   // consumers. These are *not* linkage violations — a changed constant leaves every descriptor

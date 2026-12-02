@@ -38,6 +38,7 @@ import alphabets.hexLowerCase
 import charsets.utf8Charset
 import codepages.utf8Codepage
 import columnAttenuation.ignoreAttenuation
+import dysasymptotics.linearSize
 import environments.daemonClientEnvironment
 import filesystemBackends.javaBaseFilesystem
 import filesystemOptions.createParents
@@ -46,6 +47,7 @@ import filesystemOptions.preserveSymlinks
 import filesystemOptions.moveAtomically
 import filesystemOptions.overwritePreexisting
 import logging.silentLogging
+import sortingAlgorithms.timsort
 import systems.javaBaseSystem
 import tableStyles.thinRoundedTableStyle
 import textMetrics.uniformMetric
@@ -67,10 +69,10 @@ private def stemOf(file: Path on Local): Text = stemOf(file.encode)
 private def single(store: Store, prefix: Text)(using Stdio)
 :   Optional[Store.Release] raises Io.Error =
 
-  store.releases().filter(_.hex.starts(prefix)).stdlib match
-    case scala.List(release) => release
+  store.releases().filter(_.hex.starts(prefix)) match
+    case List(release) => release
 
-    case scala.List() =>
+    case List() =>
       Out.println(t"lira: no cached release matches $prefix")
       Unset
 
@@ -92,14 +94,14 @@ private def cache(args: List[Text])(using cli: Cli): Exit = command:
   args match
     case verb :: rest => verb.s match
       // The same operation as `lira add`: a delta is reconstructed against its cached base.
-      case "add" if !rest.stdlib.isEmpty =>
+      case "add" if !rest.nil =>
         rest.each { file => addFile(store, clientPath(file).read[Data]) }
         Exit.Ok
 
-      case "ls" if rest.stdlib.isEmpty =>
-        val rows = store.releases().stdlib.sortBy(_.manifest.module.s)
+      case "ls" if rest.nil =>
+        val rows = store.releases().order(_.manifest.module.s)
 
-        if rows.isEmpty then Out.println(t"the store is empty") else
+        if rows.nil then Out.println(t"the store is empty") else
           val scaffold = Scaffold[Store.Release, Text]
             ( Column(t"Release")(_.hex.keep(12)),
               Column(t"Module")(_.manifest.module),
@@ -108,12 +110,12 @@ private def cache(args: List[Text])(using cli: Cli): Exit = command:
               Column(t"Bytes")(_.size),
               Column(t"")(release => if release.pinned then t"pinned" else t"") )
 
-          scaffold.tabulate(List.from(rows)).grid(tableWidth).render.stdlib.each(Out.println(_))
+          scaffold.tabulate(rows).grid(tableWidth).render.each(Out.println(_))
 
         Exit.Ok
 
-      case "rm" => rest.stdlib match
-        case scala.List(prefix) =>
+      case "rm" => rest match
+        case List(prefix) =>
           single(store, prefix).let: release =>
             if release.pinned then
               Out.println(t"lira: ${release.hex.keep(12)} is pinned; unpin it first")
@@ -128,11 +130,11 @@ private def cache(args: List[Text])(using cli: Cli): Exit = command:
 
         case _ => cacheUsage()
 
-      case "path" => rest.stdlib match
-        case scala.List(prefix) =>
-          val matches = store.locate(prefix).stdlib
+      case "path" => rest match
+        case List(prefix) =>
+          val matches = store.locate(prefix)
 
-          if matches.isEmpty then
+          if matches.nil then
             Out.println(t"lira: no object matches $prefix")
             Exit.Fail(1)
           else
@@ -167,8 +169,8 @@ private def gcCommand(budget: Optional[Text])(using cli: Cli): Exit = command:
   def sweep(limit: Optional[Long]): Exit =
     val swept = store.gc(limit)
 
-    facts(scala.List
-      ( (t"evicted", t"${swept.evicted.stdlib.size} releases"),
+    facts(List
+      ( (t"evicted", t"${swept.evicted.size} releases"),
         (t"payloads", t"${swept.payloadsRemoved}"),
         (t"blobs", t"${swept.blobsRemoved}"),
         (t"derivatives", t"${swept.derivativesRemoved}") ))
@@ -190,15 +192,15 @@ private def fsck()(using cli: Cli): Exit = command:
   val store = Store.default()
   val audit = store.fsck()
 
-  val quarantined: scala.List[(Text, Text)] =
-    audit.corrupted.stdlib.toList.map { name => (t"quarantined", name) }
+  val quarantined: List[(Text, Text)] =
+    audit.corrupted.map { name => (t"quarantined", name) }
 
-  val orphans: scala.List[(Text, Text)] =
-    audit.orphanPayloads.stdlib.toList.map { name => (t"orphan payload", t"$name (gc collects it)") }
+  val orphans: List[(Text, Text)] =
+    audit.orphanPayloads.map { name => (t"orphan payload", t"$name (gc collects it)") }
 
-  facts(scala.List((t"audited", t"${audit.objects} objects")) ++ quarantined ++ orphans)
+  facts(List((t"audited", t"${audit.objects} objects")) + quarantined + orphans)
 
-  if audit.corrupted.stdlib.isEmpty then Exit.Ok else Exit.Fail(1)
+  if audit.corrupted.nil then Exit.Ok else Exit.Fail(1)
 
 private def identify(file: Path on Local)(using cli: Cli): Exit = command:
   given Stdio = cli.stdio
@@ -208,7 +210,7 @@ private def identify(file: Path on Local)(using cli: Cli): Exit = command:
     val version = release.manifest.version.let { version => t"$version" }.or(t"development")
     val integration = section.integration.let { id => t"${section.realm}/$id" }.or(section.realm)
 
-    facts(scala.List
+    facts(List
       ( (t"module", release.manifest.module),
         (t"version", version),
         (t"section", integration) ))
@@ -229,10 +231,8 @@ private def storeJar(universe: Text, file: Path on Local)(using cli: Cli): Exit 
   val lira = Lira.read(data)
   store.ingest(data)
 
-  val declared: Optional[Lira.Hash] = lira.manifest.section.stdlib
-    . find { section => section.realm == universe }
-    . map(_.derivative)
-    . getOrElse(Unset)
+  val declared: Optional[Lira.Hash] =
+    lira.manifest.section.seek { section => section.realm == universe }.let(_.derivative)
 
   val cached: Optional[Data] =
     declared.let { hash => safely(store.fetch(Store.Tier.Derivative, hash.bytes.serialize[Hex])) }
@@ -240,14 +240,11 @@ private def storeJar(universe: Text, file: Path on Local)(using cli: Cli): Exit 
   val jarData: Optional[Data] = cached.or:
     val report = Verification.install(lira)
 
-    report.materialized.stdlib.find { pair => pair(0).realm == universe } match
-      case scala.Some(pair) =>
-        val built = Derivative.jar(pair(1), report.blobstore)
-        val hex = Lira.Hash(Lira.Hash.Domain.Derivative, built).bytes.serialize[Hex]
-        store.put(Store.Tier.Derivative, hex, built)
-        built
-
-      case _ => Unset
+    report.materialized.seek { pair => pair(0).realm == universe }.let: pair =>
+      val built = Derivative.jar(pair(1), report.blobstore)
+      val hex = Lira.Hash(Lira.Hash.Domain.Derivative, built).bytes.serialize[Hex]
+      store.put(Store.Tier.Derivative, hex, built)
+      built
 
   jarData.let: bytes =>
     val hex = Lira.Hash(Lira.Hash.Domain.Derivative, bytes).bytes.serialize[Hex]

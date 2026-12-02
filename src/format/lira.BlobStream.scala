@@ -37,7 +37,9 @@ import contingency.*
 import fulminate.*
 import gossamer.*
 import rudiments.*
+import rudiments.sortingAlgorithms.timsort
 import stratiform.*
+import symbolism.*
 
 import Lira.Error.Reason
 
@@ -54,13 +56,16 @@ object BlobStream:
       val hash = Lira.Hash(Lira.Hash.Domain.Blob, data).bytes
       distinct.getOrElseUpdate(Lira.Hash.text(hash), Blob(hash, data))
 
-    val sorted = distinct.values.toList.sortWith: (a, b) => Blob.compare(a.hash, b.hash) < 0
-    val lengths = sorted.map: blob => Varint.encode(blob.data.length.toLong)
-    val total = sorted.zip(lengths).map { (blob, length) => blob.data.length + length.length }.sum
+    given Blob is Comparable = (left, right) => Comparison(Blob.compare(left.hash, right.hash))
+
+    val sorted: List[Blob] = distinct.values.to(List).sort
+    val lengths: List[Data] = sorted.map: blob => Varint.encode(blob.data.length.toLong)
+    val sizes: List[Int] = sorted.zip(lengths).map: (blob, length) => blob.data.length + length.length
+    val total = sizes.total
     val buffer = Array.allocate[Byte](total)
     var offset = 0
 
-    sorted.zip(lengths).foreach: (blob, length) =>
+    sorted.zip(lengths).each: (blob, length) =>
       System.arraycopy(Array.unsafeJvm(length), 0, buffer.raw, offset, length.length)
       offset += length.length
       System.arraycopy(Array.unsafeJvm(blob.data), 0, buffer.raw, offset, blob.data.length)

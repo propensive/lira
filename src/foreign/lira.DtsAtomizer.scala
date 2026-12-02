@@ -211,37 +211,20 @@ object DtsAtomizer:
       binders: List[List[Text]] )
   :   Unit =
 
-    // The encoded members stay in a `stdlib` view: an opaque `List` of `scala.Vector[Int]`
-    // fails capture checking here, because the vector's `prefix1` array carries a root
-    // capability that cannot flow into the traversal evidence's empty capture set.
-    val encodings = members.stdlib.map: member =>
-      val buffer = Array.collect[Byte](): buffer =>
+    val encodings: List[Data] = members.map: member =>
+      Array.collect[Byte](): buffer =>
         encode(buffer, member, binders)
-      // An immutable view: the sort's comparator would otherwise capture the mutable arrays
-      // exclusively, which capture checking rejects.
-      val bytes: scala.Array[Byte] = Array.unsafeJvm(buffer)
-      // An immutable, unsigned view: the comparator would otherwise capture the mutable arrays
-      // exclusively, which capture checking rejects, and signed bytes would sort wrongly.
-      scala.Vector.tabulate(bytes.length) { index => bytes(index) & 0xff }
 
-    uvarint(out, encodings.length.toLong)
+    uvarint(out, encodings.size.toLong)
 
-    encodings.sortWith { (left, right) => compare(left, right) < 0 }.foreach: encoding =>
+    // Sorting by encoded bytes, rather than by rendered text, keeps the order a property of the
+    // structure: two types that encode identically must sort adjacently whatever they were
+    // called. `Blob.compare` is the bytewise, unsigned order.
+    given Data is Comparable = (left, right) => Comparison(Blob.compare(left, right))
+
+    encodings.sort.each: encoding =>
       uvarint(out, encoding.length.toLong)
-      encoding.foreach { byte => out.append(byte.toByte) }
-
-  // Sorting by encoded bytes, rather than by rendered text, keeps the order a property of the
-  // structure: two types that encode identically must sort adjacently whatever they were called.
-  private def compare(left: scala.Vector[Int], right: scala.Vector[Int]): Int =
-    val shared = left.length.min(right.length)
-    var index = 0
-    var result = 0
-
-    while result == 0 && index < shared do
-      result = left(index) - right(index)
-      index += 1
-
-    if result != 0 then result else left.length - right.length
+      out.append(encoding)
 
   private def encodeMember
     ( out:     Scribe[Byte],
@@ -351,7 +334,7 @@ object DtsAtomizer:
 
     atoms += Atom(key, Atom.Class.Rigid, encoding)
 
-    atoms.toList.to(List)
+    atoms.to(List)
 
   private def parameters
     ( out:     Scribe[Byte],

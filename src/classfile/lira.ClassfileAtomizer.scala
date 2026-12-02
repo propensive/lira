@@ -68,27 +68,27 @@ object ClassfileAtomizer:
   // `ACC_SUPER`, `ACC_SYNCHRONIZED`, `ACC_NATIVE`, `ACC_STRICT` and `ACC_MANDATED` are excluded
   // (`classfile.md` §8): none is resolvable surface, and each varies with an implementation no
   // consumer can observe through linkage.
-  private val classFlags: scala.List[Int] =
-    scala.List
+  private val classFlags: List[Int] =
+    List
       ( jlc.ClassFile.ACC_PUBLIC, jlc.ClassFile.ACC_PROTECTED, jlc.ClassFile.ACC_FINAL,
         jlc.ClassFile.ACC_INTERFACE, jlc.ClassFile.ACC_ABSTRACT, jlc.ClassFile.ACC_SYNTHETIC,
         jlc.ClassFile.ACC_ANNOTATION, jlc.ClassFile.ACC_ENUM )
 
-  private val methodFlags: scala.List[Int] =
-    scala.List
+  private val methodFlags: List[Int] =
+    List
       ( jlc.ClassFile.ACC_PUBLIC, jlc.ClassFile.ACC_PRIVATE, jlc.ClassFile.ACC_PROTECTED,
         jlc.ClassFile.ACC_STATIC, jlc.ClassFile.ACC_FINAL, jlc.ClassFile.ACC_BRIDGE,
         jlc.ClassFile.ACC_VARARGS, jlc.ClassFile.ACC_ABSTRACT, jlc.ClassFile.ACC_SYNTHETIC )
 
-  private val fieldFlags: scala.List[Int] =
-    scala.List
+  private val fieldFlags: List[Int] =
+    List
       ( jlc.ClassFile.ACC_PUBLIC, jlc.ClassFile.ACC_PRIVATE, jlc.ClassFile.ACC_PROTECTED,
         jlc.ClassFile.ACC_STATIC, jlc.ClassFile.ACC_FINAL, jlc.ClassFile.ACC_VOLATILE,
         jlc.ClassFile.ACC_TRANSIENT, jlc.ClassFile.ACC_SYNTHETIC, jlc.ClassFile.ACC_ENUM )
 
-  private def bits(mask: Int, flags: scala.List[Int]): Long =
-    flags.zipWithIndex.foldLeft(0L): (bits, pair) =>
-      if (mask & pair(0)) != 0 then bits | (1L << pair(1)) else bits
+  private def bits(mask: Int, flags: List[Int]): Long =
+    flags.indexed.fold(0L): (bits, pair) =>
+      if (mask & pair(0)) != 0 then bits | (1L << pair(1).n0) else bits
 
   // --- canonical binary encoding ---------------------------------------------------------------
   // The same tag-length-value scheme `tasty/2` uses (`tasty.md` §7): unsigned LEB128 lengths,
@@ -159,7 +159,7 @@ object ClassfileAtomizer:
           if member.visible && inherited && seen.add(member.selector)
           then result += ((member, false))
 
-    result.toList.to(List)
+    result.to(List)
 
   // --- atoms --------------------------------------------------------------------------------
 
@@ -259,4 +259,4 @@ object ClassfileAtomizer:
           members.each: (member, _) =>
             atoms += memberAtom(surface.name, member, fold)
 
-    Outcome(atoms.toList.to(List), unresolved.toList.to(List))
+    Outcome(atoms.to(List), unresolved.to(List))

@@ -34,6 +34,10 @@ package lira
 
 import anticipation.*
 import rudiments.*
+import rudiments.sortingAlgorithms.timsort
+import denominative.size
+import denominative.dysasymptotics.linearSize
+import symbolism.*
 
 // A release's API identity (§12.1): the hash of its sorted atom set. The atom set is the union
 // of every `api` record's atoms — well-defined across disciplines because atom value hashes are
@@ -50,11 +54,13 @@ object Snapshot:
     val distinct = scala.collection.mutable.LinkedHashMap[Text, Data]()
     hashes.each: hash => distinct.getOrElseUpdate(Lira.Hash.text(hash), hash)
 
-    val sorted = distinct.values.toList.sortWith: (a, b) => Blob.compare(a, b) < 0
+    given Data is Comparable = (left, right) => Comparison(Blob.compare(left, right))
+
+    val sorted: List[Data] = distinct.values.to(List).sort
     val buffer = Array.allocate[Byte](sorted.size * Lira.Hash.size)
     var offset = 0
 
-    sorted.foreach: hash =>
+    sorted.each: hash =>
       System.arraycopy(Array.unsafeJvm(hash), 0, buffer.raw, offset, Lira.Hash.size)
       offset += Lira.Hash.size
 

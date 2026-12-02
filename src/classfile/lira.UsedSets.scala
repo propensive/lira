@@ -35,7 +35,6 @@ package lira
 import java.lang.classfile as jlc
 import java.lang.classfile.constantpool as jlcc
 
-import scala.collection.immutable.SortedSet
 import scala.jdk.CollectionConverters.*
 
 import anticipation.*
@@ -113,7 +112,7 @@ object UsedSets:
 
         case _ => ()
 
-    found.toList.map(_.tt).to(List)
+    found.to(List).map(_.tt)
 
   // Splits reference keys against a contract's atom listing: the value hashes of the matched
   // keys — the used-set — and the keys the listing does not carry.
@@ -123,13 +122,9 @@ object UsedSets:
     val unmatched = scala.collection.mutable.ListBuffer[Text]()
 
     references.each: key =>
-      // stdlib bridge: the native `at` yields `Optional[Data]`, and binding the `Data` member of
-      // that union freshens the frozen array's capability past what `matched` will admit.
-      byKey.stdlib.get(key) match
-        case scala.Some(hash) => matched += hash
-        case _                => unmatched += key
+      byKey.at(key).lay(unmatched += key) { hash => matched += hash }
 
-    (matched.toList.to(List), unmatched.toList.to(List))
+    (matched.to(List), unmatched.to(List))
 
   // Partitions reference keys across a set of contract listings — one per platform module
   // (hosts.md §3, "Granularity") — into the used-set each contract carries, plus the remainder

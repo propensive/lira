@@ -36,6 +36,7 @@ import soundness.*
 
 import alphabets.hexLowerCase
 import codepages.utf8Codepage
+import dysasymptotics.linearSize
 import filesystemBackends.javaBaseFilesystem
 import filesystemOptions.createParents
 import filesystemOptions.deleteRecursively
@@ -43,6 +44,7 @@ import filesystemOptions.preserveSymlinks
 import filesystemOptions.moveAtomically
 import filesystemOptions.overwritePreexisting
 import logging.silentLogging
+import sortingAlgorithms.timsort
 
 // A store object failed re-verification, or an operation addressed an object the store does
 // not hold. Corruption is never repaired silently: `fsck` quarantines, and everything else
@@ -115,7 +117,7 @@ object Store:
       case Derivative   => t"derivative"
 
   object Tier:
-    val all: scala.List[Tier] = scala.List(Manifest, Payload, PayloadBytes, Blob, Derivative)
+    val all: List[Tier] = List(Manifest, Payload, PayloadBytes, Blob, Derivative)
 
   case class Ingested
     ( manifestHex: Text,
@@ -237,7 +239,7 @@ class Store(val root: Path on Linux):
     var added = 0
     var shared = 0
 
-    report.blobstore.blobs.stdlib.each: blob =>
+    report.blobstore.blobs.each: blob =>
       if put(Tier.Blob, blob.hash.serialize[Hex], blob.data) then added += 1 else shared += 1
 
     journal(t"add", manifestHex)
@@ -271,13 +273,13 @@ class Store(val root: Path on Linux):
 
   def recency(): Map[Text, Int] raises Io.Error =
     if !journalPath.existent() then Map() else
-      val entries = journalPath.read[Data].utf8.cut(t"\n").stdlib.zipWithIndex.flatMap:
+      val entries: List[(Text, Int)] = journalPath.read[Data].utf8.cut(t"\n").indexed.flatMap:
         (line, index) =>
-          line.cut(t" ").stdlib match
-            case scala.List(_, hex) => scala.List((hex, index))
-            case _                  => scala.List()
+          line.cut(t" ") match
+            case List(_, hex) => List((hex, index.n0))
+            case _            => List()
 
-      Map.from(entries)
+      entries.to[Map]
 
   def pin(hex: Text, label: Text): Unit raises Io.Error =
     val target = child(pinDir, hex)
@@ -295,14 +297,13 @@ class Store(val root: Path on Linux):
 
   def pins(): List[Text] raises Io.Error =
     if !pinDir.existent() then List()
-    else List.from(pinDir.children.stdlib.map(_.name))
+    else pinDir.children.map(_.name).to[List]
 
   private def objects(tier: Tier): List[Path on Linux] raises Io.Error =
     val dir = tierDir(tier)
 
     if !dir.existent() then List() else
-      List.from:
-        dir.children.stdlib.flatMap { fan => fan.children.stdlib }
+      dir.children.flatMap { fan => fan.children }.to[List]
 
   def decodeHead(head: Data): Optional[Lira.Manifest] =
     separatorIndex(head).let: separator =>
@@ -314,43 +315,41 @@ class Store(val root: Path on Linux):
   // and derivative bytes are shared between releases, so they are accounted at sweep time,
   // not per release.
   def releases(): List[Release] raises Io.Error =
-    val pinned = pins().stdlib.to(scala.collection.immutable.Set)
+    val pinned = pins().to[Set]
     val backend = summon[FilesystemBackend on Linux]
 
     objects(Tier.Manifest).flatMap: path =>
       val hex = path.name
 
-      decodeHead(safely(path.read[Data]).or(Data())).option.toList.map: manifest =>
+      decodeHead(safely(path.read[Data]).or(Data())).lay(List[Release]()): manifest =>
         val payloadPath = objectPath(Tier.Payload, manifest.payload.hash.bytes.serialize[Hex])
 
         val size = safely(backend.stat(path, false).size).or(0L)
           + safely(backend.stat(payloadPath, false).size).or(0L)
 
-        Release(hex, manifest, size, pinned.contains(hex))
+        List(Release(hex, manifest, size, pinned.has(hex)))
 
   // GC (design/tool.md §3): pins are roots; the eviction unit is the release closure; the
   // budget bounds the bytes held by *unpinned* releases, least recently used first. Blobs
   // and derivatives survive if any retained release references them.
   def gc(budget: Optional[Long]): Sweep raises Io.Error raises Lira.Error raises StoreError =
-    val all = releases().stdlib
-    val order = recency().stdlib
+    val all = releases()
+    val recent = recency()
 
     val unpinned = all.filter(!_.pinned)
-    val lru = unpinned.sortBy { release => order.getOrElse(release.hex, -1) }
-    val unpinnedTotal = unpinned.map(_.size).sum
+    val lru = unpinned.order { release => recent.at(release.hex).or(-1) }
+    val unpinnedTotal = unpinned.map(_.size).total
 
     var excess = budget.let { limit => unpinnedTotal - limit }.or(0L)
 
-    val evicted = lru.takeWhile: release =>
+    val evicted = lru.keep: release =>
       if excess <= 0L then false else
         excess -= release.size
         true
 
-    val evictedSet = evicted.map(_.hex).to(scala.collection.immutable.Set)
-    val retained = all.filter { release => !evictedSet.contains(release.hex) }
-
-    val retainedPayloads = retained.map(_.manifest.payload.hash.bytes.serialize[Hex]).to:
-      scala.collection.immutable.Set
+    val evictedSet = evicted.map(_.hex).to[Set]
+    val retained = all.filter { release => !evictedSet.has(release.hex) }
+    val retainedPayloads = retained.map(_.manifest.payload.hash.bytes.serialize[Hex]).to[Set]
 
     evicted.each: release =>
       objectPath(Tier.Manifest, release.hex).wipe()
@@ -360,46 +359,45 @@ class Store(val root: Path on Linux):
     var payloadsRemoved = 0
 
     objects(Tier.Payload).each: path =>
-      if !retainedPayloads.contains(path.name) then
+      if !retainedPayloads.has(path.name) then
         path.wipe()
         payloadsRemoved += 1
 
     // Reference sets come from the retained payloads themselves — GC is rare enough that
     // decompression here beats maintaining a second index that could drift.
     val referencedBlobs = retained.flatMap: release =>
-      safely(BlobStream.read(blobStream(release.manifest)).blobs.stdlib).or(scala.List())
+      safely(BlobStream.read(blobStream(release.manifest)).blobs).or(List())
         . map(_.hash.serialize[Hex])
-    . to(scala.collection.immutable.Set)
+    . to[Set]
 
     val referencedDerivatives = retained.flatMap: release =>
-      release.manifest.section.stdlib.flatMap { section => section.derivative.option.toList }
-        . map(_.bytes.serialize[Hex])
-    . to(scala.collection.immutable.Set)
+      release.manifest.section.map(_.derivative).compact.map(_.bytes.serialize[Hex])
+    . to[Set]
 
     // Envelopes are named twice (§2.2); the second name survives with the first.
-    val retainedEnvelopes = objects(Tier.Payload).stdlib.filter { path => retainedPayloads.contains(path.name) }
+    val retainedEnvelopes = objects(Tier.Payload).filter { path => retainedPayloads.has(path.name) }
       . map { path => ObjectKey.of(ObjectKey.Domain.PayloadBytes, path.read[Data]).hex }
-      . to(scala.collection.immutable.Set)
+      . to[Set]
 
     objects(Tier.PayloadBytes).each: path =>
-      if !retainedEnvelopes.contains(path.name) then path.wipe()
+      if !retainedEnvelopes.has(path.name) then path.wipe()
 
     var blobsRemoved = 0
     var derivativesRemoved = 0
 
     objects(Tier.Blob).each: path =>
-      if !referencedBlobs.contains(path.name) then
+      if !referencedBlobs.has(path.name) then
         path.wipe()
         blobsRemoved += 1
 
     objects(Tier.Derivative).each: path =>
-      if !referencedDerivatives.contains(path.name) then
+      if !referencedDerivatives.has(path.name) then
         path.wipe()
         derivativesRemoved += 1
 
     // Compact the journal to one line per retained release, preserving recency order.
     if journalPath.existent() then
-      val lines = retained.sortBy { release => order.getOrElse(release.hex, -1) }
+      val lines = retained.order { release => recent.at(release.hex).or(-1) }
         . map { release => t"add ${release.hex}" }
 
       journalPath.create[File](CreateFlag.Parents, CreateFlag.Replace): handle ?=>
@@ -408,9 +406,9 @@ class Store(val root: Path on Linux):
             given Diagnostics = error.diagnostics
             Io.Error(journalPath, Io.Error.Operation.Write, Io.Error.Reason.Physical)
 
-        . protect(handle.write(Chain(Text(lines.map(_.s).mkString("", "\n", "\n")).in[Data])))
+        . protect(handle.write(Chain(t"${lines.join(t"\n")}\n".in[Data])))
 
-    Sweep(List.from(evicted.map(_.hex)), payloadsRemoved, blobsRemoved, derivativesRemoved)
+    Sweep(evicted.map(_.hex), payloadsRemoved, blobsRemoved, derivativesRemoved)
 
   // Removes one release's manifest; the rest of its closure — payload, blobs, derivatives
   // not shared with a survivor — falls to the next `gc`.
@@ -420,9 +418,8 @@ class Store(val root: Path on Linux):
     target.wipe()
 
   def locate(prefix: Text): List[(Tier, Path on Linux)] raises Io.Error =
-    List.from:
-      Tier.all.flatMap: tier =>
-        objects(tier).stdlib.filter(_.name.starts(prefix)).map { path => (tier, path) }
+    Tier.all.flatMap: tier =>
+      objects(tier).filter(_.name.starts(prefix)).map { path => (tier, path) }
 
   // Full re-audit (design/tool.md §2.4): every object is rehashed — including those never
   // read — and mismatches are quarantined, never deleted. Payloads verify through their
@@ -443,20 +440,16 @@ class Store(val root: Path on Linux):
         val good = safely(fetch(tier, path.name)).present
         if !good then quarantine(tier, path)
 
-    val owned = releases().stdlib.map { release => release.manifest }
+    val owned = releases().map { release => release.manifest }
 
-    val lengths = owned.map { manifest => (manifest.payload.hash.bytes.serialize[Hex], manifest) }.toMap
+    val lengths = owned.map { manifest => (manifest.payload.hash.bytes.serialize[Hex], manifest) }.to[Map]
 
     objects(Tier.Payload).each: path =>
       count += 1
 
-      lengths.get(path.name) match
-        case scala.Some(owner) =>
-          val good = safely(blobStream(owner)).present
-          if !good then quarantine(Tier.Payload, path)
-
-        case _ =>
-          orphans = path.name :: orphans
+      lengths.at(path.name).lay({ orphans = path.name :: orphans }): owner =>
+        val good = safely(blobStream(owner)).present
+        if !good then quarantine(Tier.Payload, path)
 
     Audit(count, corrupted, orphans)
 
@@ -466,9 +459,9 @@ class Store(val root: Path on Linux):
     val hex = Lira.Hash(Lira.Hash.Domain.Derivative, data).bytes.serialize[Hex]
 
     val matches = releases().flatMap: release =>
-      release.manifest.section.stdlib.flatMap: section =>
-        section.derivative.option.toList.filter(_.bytes.serialize[Hex] == hex)
-          . map { _ => (release, section) }
+      release.manifest.section.filter: section =>
+        section.derivative.lay(false)(_.bytes.serialize[Hex] == hex)
+      . map { section => (release, section) }
 
     matches match
       case pair :: _ => pair

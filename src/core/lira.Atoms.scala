@@ -37,8 +37,10 @@ import java.nio.file as jnf
 import soundness.*
 
 import charsets.utf8Charset
+import dysasymptotics.linearSize
 import filesystemBackends.javaBaseFilesystem
 import logging.silentLogging
+import sortingAlgorithms.timsort
 import systems.javaBaseSystem
 import textSanitizers.strictSanitizer
 
@@ -133,7 +135,7 @@ private def declared(release: Lira, only: Optional[Text], owner: Optional[Text])
 
   val version: Text = manifest.version.let { version => t"$version" }.or(t"development")
 
-  facts(scala.List
+  facts(List
     ( (t"module", manifest.module),
       (t"version", version),
       (t"source", t"declared (the release's own atom listings)") ))
@@ -157,26 +159,25 @@ private def computed
 
   val paths: proscenium.List[Text] =
     classpath.lay(proscenium.List[Text]()): text =>
-      val entries: scala.List[Text] = text.cut(t":").stdlib.toList.filter(_.s.nonEmpty)
-      proscenium.List.from(entries)
+      text.cut(t":").filter(_.s.nonEmpty)
 
   val content = expand(file, data)
 
   val selected: proscenium.List[Discipline] =
     only.lay(knownDisciplines): id =>
-      proscenium.List.from(knownDisciplines.stdlib.filter(_.id == id))
+      knownDisciplines.filter(_.id == id)
 
-  if only.present && selected.stdlib.isEmpty then
+  if only.present && selected.nil then
     Out.println(t"lira: no discipline named ${only.or(t"")}; lira knows:")
-    knownDisciplines.stdlib.each { discipline => Out.println(t"      ${discipline.id}") }
+    knownDisciplines.each { discipline => Out.println(t"      ${discipline.id}") }
     Exit.Fail(1)
   else
     val registry = Discipline.Registry(selected)
     val context = Discipline.Context(where, Unset, paths)
     val atomizations = registry.atomize(content, context)
 
-    val items: Text = t"computed (realm $where, ${content.stdlib.size} items)"
-    facts(scala.List((t"artifact", file.encode), (t"source", items)))
+    val items: Text = t"computed (realm $where, ${content.size} items)"
+    facts(List((t"artifact", file.encode), (t"source", items)))
 
     val exit = listings(atomizations, proscenium.List(), only, owner)
     elsewhere(content, where, selected)
@@ -191,21 +192,21 @@ private def elsewhere
     (using Stdio)
 :   Unit =
 
-  val realms: scala.List[Text] = scala.List(t"jvm", t"sjsir", t"nir", t"host")
+  val realms: List[Text] = List(t"jvm", t"sjsir", t"nir", t"host")
 
-  val hints = selected.stdlib.flatMap: discipline =>
-    if discipline.domain.covers(realm) then scala.Nil
+  val hints: List[Text] = selected.flatMap: discipline =>
+    if discipline.domain.covers(realm) then List()
     else
-      val claims = content.stdlib.exists { (path, data) => discipline.claims(path, data) }
+      val claims = content.exists { (path, data) => discipline.claims(path, data) }
 
-      if !claims then scala.Nil else
-        val others = realms.filter(discipline.domain.covers)
-        if others.isEmpty then scala.Nil
+      if !claims then List() else
+        val others = realms.filter { realm => discipline.domain.covers(realm) }
+        if others.nil then List()
         else
-          val realms: Text = Text(others.map(_.s).mkString(", "))
-          scala.List(t"${discipline.id} would claim content here in $realms")
+          val realms: Text = others.join(t", ")
+          List(t"${discipline.id} would claim content here in $realms")
 
-  if !hints.isEmpty then
+  if !hints.nil then
     Out.println(t"")
 
     hints.each: hint =>
@@ -224,24 +225,24 @@ private def listings
     (using Stdio)
 :   Exit =
 
-  val chosen = atomizations.stdlib.filter: atomization =>
+  val chosen = atomizations.filter: atomization =>
     only.lay(true) { id => atomization.discipline == id }
 
-  if chosen.isEmpty then
+  if chosen.nil then
     Out.println(t"no atoms")
     Exit.Ok
   else
     var total = 0
 
-    chosen.sortBy(_.discipline.s).each: atomization =>
+    chosen.order(_.discipline.s).each: atomization =>
       val split = decomposer(atomization.discipline, resources)
 
-      val atoms = atomization.atoms.stdlib.filter: atom =>
+      val atoms = atomization.atoms.filter: atom =>
         owner.lay(true) { prefix => atom.key.s.startsWith(prefix.s) }
 
       val rigid = atoms.count(_.atomClass == Atom.Class.Rigid)
-      val replaceable = atoms.length - rigid
-      total += atoms.length
+      val replaceable = atoms.size - rigid
+      total += atoms.size
 
       def klass(atom: Atom): Text =
         if atom.atomClass == Atom.Class.Replaceable then t"replaceable" else t"rigid"
@@ -251,8 +252,7 @@ private def listings
       Out.println(t"")
       Out.println(t"${atomization.discipline}  ($rigid rigid, $replaceable replaceable)")
 
-      val rows =
-        treeRows(proscenium.List.from(atoms), _.key, klass(_), hash(_), _ => t"")(split)
+      val rows = treeRows(atoms, _.key, klass(_), hash(_), _ => t"")(split)
 
       treeTable(rows, t"Value")
 
@@ -288,6 +288,6 @@ private def expand(file: Path on Local, data: Data)
           stream.close()
           entries += ((TreePath(Text(item.getName.nn)), Array.unsafeFrozen(content)))
 
-      proscenium.List.from(entries.toList)
+      entries.to(List)
 
     finally zip.close()

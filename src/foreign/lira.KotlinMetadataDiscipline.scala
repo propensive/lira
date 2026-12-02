@@ -32,8 +32,6 @@
                                                                                                   */
 package lira
 
-import scala.collection.immutable.List as SList
-
 import anticipation.*
 import contingency.*
 import fulminate.*
