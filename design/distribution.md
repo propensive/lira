@@ -6,6 +6,13 @@ transparency log — it never proxies artifacts), and **clients** (build tools t
 everything locally). The index's fast path is a stateless, single-datagram UDP protocol whose
 responses are verifiable without any per-response signature.
 
+> **Status.** [`naming.md`](naming.md) moves this document's hosting and directory planes into
+> the **public zone**: the outermost zone of nodes holds both the bytes and the name records, so
+> GitHub Releases and the UDP protocol become optional later additions rather than the design.
+> What is kept, and applies at the public zone only, is DNS namespace proof and the prior-key
+> rule (§2, §3) and the transparency log (§4), now over name records. Inner zones use none of
+> them (naming.md §7).
+
 Prior art drawn on throughout: Go modules (domain-scoped module paths) and its checksum
 database sum.golang.org (package transparency log); Certificate Transparency (RFC 6962);
 Bluesky's handle verification (DNS TXT record carrying a key binding); ACME DNS-01.

@@ -178,6 +178,11 @@ environment every concurrently-serving release behind the binding must satisfy *
 member, rather than one member satisfying all (the static reading). The deploy-time image
 of a use-time preference list such as a BinTEL acceptance (spec §13.7, services.md §5.1).
 
+**name record** — A zone writer's signed statement binding one reference (coordinate and
+version) to one release in one zone, chained to the module's previous record there
+(`naming.md` §2). The truth about names; every index over them is a cache. (Its keyword
+is `binding`; unrelated to an environment's **binding**.)
+
 **option** — A build-file axis of implementation-only variation (debug/release,
 instrumentation): each combination is a separate release in patch relation, selected by
 implementation identity, never a section. Contrast **integration**.
@@ -208,8 +213,17 @@ inside the built image — the third verification moment.
 (spec §11.6, §13.3 rule 6), including predicates over toolchain records — e.g. TASTy
 mutual readability.
 
+**promotion** — Binding a release already named in one zone in a wider one: a
+fast-forward that carries the manifest up unchanged when its lineage extends the outer
+head, a re-assignment (payload untouched) otherwise (`naming.md` §5). (Also, in the
+store, moving an object into the user tier on pin — `tool.md` §2.1.)
+
 **project** — A build-file grouping of modules; authoring-time only, appearing in no
 manifest.
+
+**public zone** — The outermost zone, with no parent: holder of the bytes and names every
+other zone ultimately delegates to, and the only zone where DNS namespace proof, the
+prior-key rule and the transparency log apply (`naming.md` §1, §7).
 
 **realm** — The section-key axis: the universes plus `host`, `app` and `env`. The genus
 of which **universe** is the composing species.
@@ -302,3 +316,7 @@ packaging edge (an image being a frozen environment-of-one).
 
 **version** — A derived, optional, strictly `x.y.z` label computed from grades; a
 human-readable hint with no authority. Consumers decide everything on hashes.
+
+**zone** — A set of admitted nodes sharing one published set (`node.md` §1) and one
+authority for names (`naming.md` §1). Zones nest by `parent` links: `local` (this
+machine), operator-named zones such as `group`, and `public`. Not a **universe**.
