@@ -142,9 +142,10 @@ private def addFile(store: Store, data: Data)(using Stdio)
 
     val baseStore = BlobStream.read(store.blobStream(base.manifest))
 
-    val body =
-      try parsed.body.decompress[Brotli] catch case error: Exception =>
-        abort(DeltaError(t"the body does not decompress"))
+    val decompressed: Optional[Data] =
+      try safely(parsed.body.decompress[Brotli]) catch case error: Exception => Unset
+
+    val body = decompressed.or(abort(DeltaError(t"the body does not decompress")))
 
     if body.length.toLong != header.length
     then abort(DeltaError(t"the body's length is not the header's"))

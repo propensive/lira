@@ -104,8 +104,9 @@ private def treeRows[entry]
   val loose: scala.List[entry] = grouped.get(t"").getOrElse(scala.Nil)
   val ownerSet = owners.toSet
 
+  // Keyed first, then sorted on the keys: `sortBy` takes a pure function, which `key` is not.
   def sorted(entries: scala.List[entry]): scala.List[entry] =
-    entries.sortBy { entry => key(entry).s }
+    entries.map { entry => (key(entry).s, entry) }.sortBy(_(0)).map(_(1))
 
   def leaf(entry: entry, whole: Boolean): Node[entry] =
     val name: Text = if whole then key(entry) else split(key(entry)).lay(key(entry))(_.member)

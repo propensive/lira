@@ -163,7 +163,7 @@ object Priming:
     val stream = Array.freeze(whole)
 
     val decoded: Optional[Data] =
-      try stream.decompress[Brotli] catch case error: Exception => Unset
+      try safely(stream.decompress[Brotli]) catch case error: Exception => Unset
 
     decoded.let: output =>
       if output.length != base.length + length then Unset else
