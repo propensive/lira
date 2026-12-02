@@ -83,6 +83,13 @@ object ZoneNode:
   // `objects/lira/1:blob/<hex>`.
   def objectPath(key: ObjectKey): Text = t"$prefix/objects/${key.domain.text}/${key.hex}"
 
+  // The name route carries the coordinate, slashes and all: `names/propensive.dev/orthant`.
+  def namePath(name: Text): Text = t"$prefix/names/$name"
+
+  // The algorithms a manifest signature may name; ML-DSA-65 is the only one (spec §15.1).
+  def signing(algorithm: Text): Optional[gastronomy.Signing] =
+    if algorithm == NodeKey.algorithm then NodeKey.scheme else Unset
+
 class ZoneNode
   ( val store:     Store,
     val identity:  NodeKey,
@@ -238,6 +245,88 @@ class ZoneNode
       val fresh = publish(key, data)
       val receipt = Receipt(key, List(fingerprint), admission.quorum, admission.members.size)
       Outcome.text(if fresh then Http.Created else Http.Ok, receipt.render)
+
+  // ---- Names (design/naming.md) ---------------------------------------------------------------
+
+  // This zone's chain for a coordinate, and the chains of its ancestors as the parent reports
+  // them; an unreachable parent leaves only what is known here.
+  def chain(name: Text): List[Names.Record] raises Io.Error = Names.chain(store, zone, name)
+
+  private def outer(name: Text): List[Names.Chain] =
+    config.parent.let { (url, _) => PeerClient.view(url, name) }.let(_.chains).or(List())
+
+  def view(name: Text): Names.View raises Io.Error =
+    Names.View(Names.Chain(zone, chain(name)) :: outer(name))
+
+  // The release a record names, read back from its two objects — here, or in the parent zone.
+  def release(record: Names.Record): Optional[Lira] raises Io.Error raises StoreError =
+    fetch(record.manifestKey).let: head =>
+      fetch(record.envelopeKey).let: envelope =>
+        safely[Lira.Error](Lira.read(Names.file(head, envelope)))
+
+  private def manifests(view: Names.View): List[Lira.Manifest] raises Io.Error raises StoreError =
+    view.resolutions.map { resolution => fetch(resolution.record.manifestKey).let(store.decodeHead(_)) }
+    . compact
+
+  // Binds a name (design/naming.md §5): the one commit point of a named publication. The
+  // release's objects are already here; the record is accepted only from a writer, only onto
+  // the chain's present head, and only if this zone derives the same version from the release
+  // that the record claims. A zone of several nodes needs the quorum commit of decision 3, which
+  // is not built, so it refuses rather than bind on one node's word.
+  def bind(record: Names.Record): Outcome raises Io.Error raises StoreError =
+    def refuse(status: Http.Status, reason: Text): Outcome = Outcome.text(status, t"$reason\n")
+
+    val bound: Outcome = Outcome.text(Http.Created, t"bound ${record.reference}\nrecord ${record.id}\n")
+
+    if admission.members.size > 1
+    then refuse(Http.NotImplemented, t"a zone of several nodes cannot bind names yet")
+    else if config.writers.seek { key => record.verifies(key) }.absent
+    then refuse(Http.Forbidden, t"the record is not signed by a writer for this zone")
+    else if record.zone != zone then refuse(Http.BadRequest, t"the record names another zone")
+    else
+      val missing = refuse(Http.BadRequest, t"put the release's manifest and envelope before its name")
+
+      release(record).lay(missing): lira =>
+        val ancestors = outer(record.name)
+
+        val dependencies: List[Lira.Manifest] =
+          lira.manifest.dependency.map(_.module).distinct.flatMap { module => manifests(view(module)) }
+
+        lock.synchronized:
+          val own = chain(record.name)
+          val head: Optional[Text] = own.last.let(_.id)
+
+          if own.exists(_.id == record.id) then Outcome.text(Http.Ok, bound.body.utf8)
+          else if head != record.previous
+          then refuse(Http.Conflict, t"the chain's head is ${head.or(t"-")}")
+          else
+            val all = Names.View(Names.Chain(zone, own) :: ancestors)
+            val predecessor = all.predecessor(record.version)
+            val previous: Optional[Lira] = predecessor.let(release(_))
+
+            if predecessor.present && previous.absent
+            then refuse(Http.BadRequest, t"the preceding release cannot be read")
+            else
+              recover:
+                case error: Lira.Error => refuse(Http.BadRequest, t"${error.message}")
+                case error: NodeError  => refuse(Http.BadRequest, t"${error.message}")
+
+              . protect:
+                  Names.check(record, lira, all, previous, manifests(all) + dependencies)
+
+                  if lira.manifest.signature.nil
+                  then abort(NodeError(t"the release's manifest is not signed"))
+
+                  ManifestSigning.verify
+                    (lira.manifest, ManifestSigning.Keyring(config.writers), signing(_))
+
+                  // The release's objects may have come from the parent zone, cached; a name
+                  // bound here publishes them here.
+                  store.getObject(record.manifestKey).let(publish(record.manifestKey, _))
+                  store.getObject(record.envelopeKey).let(publish(record.envelopeKey, _))
+                  publish(record.key, record.bytes)
+                  Names.extend(store, own, record)
+                  bound
 
   // ---- Gossip and anti-entropy ---------------------------------------------------------------
 
@@ -452,6 +541,20 @@ class ZoneNode
                     put(key, body, writer, signature, writerHeaders)
 
                 . or(failed)
+
+        case (t"GET", path) if path.starts(t"names/") =>
+          val name = path.skip(6)
+
+          if !Names.validName(name) then Outcome.text(Http.BadRequest, t"malformed name\n")
+          else safely[Io.Error](Outcome.text(Http.Ok, view(name).render)).or(failed)
+
+        case (t"PUT", path) if path.starts(t"names/") =>
+          bodyOf(request).lay(truncated): body =>
+            val malformedRecord = Outcome.text(Http.BadRequest, t"malformed name record\n")
+
+            Names.Record.parse(body.utf8).lay(malformedRecord): record =>
+              if record.name != path.skip(6) then malformedRecord
+              else safely[Io.Error | StoreError](bind(record)).or(failed)
 
         case (t"GET", t"set/root") =>
           Outcome.text(Http.Ok, t"${trie.rootHex}\n")

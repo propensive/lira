@@ -266,11 +266,11 @@ object Tests extends Suite(m"LIRA tool tests"):
         (lira.Verify, lira.Harvest, lira.Jar, lira.Assign, lira.Diff, lira.Delta, lira.AtomsCmd,
          lira.Id, lira.Add, lira.Cache, lira.Pin, lira.Unpin, lira.Gc, lira.Fsck, lira.Install,
          lira.Help, lira.Quit, lira.UpgradeCommand, lira.Serve, lira.Sync, lira.NodeCmd, lira.Key,
-         lira.Publish, lira.Fetch)
+         lira.Publish, lira.Fetch, lira.Resolve)
 
       val flags = List[Flag](lira.Major, lira.Budget, lira.DeltaBlob, lira.Output, lira.Realm,
         lira.Classpath, lira.Only, lira.Owner, lira.Config, lira.Operator, lira.To, lira.From,
-        lira.Writer)
+        lira.Writer, lira.Zone, lira.Onto, lira.Patch)
 
       test(m"Every subcommand belongs to a command group"):
         subcommands.count(_.group.absent)
