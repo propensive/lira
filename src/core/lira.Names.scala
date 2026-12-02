@@ -476,6 +476,28 @@ object Names:
 
   def record(store: Store, id: Text): Optional[Record] = load(store, id)
 
+  // ---- Pins (design/naming.md §8) -------------------------------------------------------------
+
+  // A pin says what a reference means on this checkout, whatever any zone says: `pin
+  // <name>:<version> <hash>` in the project's `local.tel`, the hash being the manifest's. Lines
+  // of any other shape — the file has other records, and fury's pins name paths and commits —
+  // are not ours to read.
+  case class Pin(name: Text, version: Semver, manifest: Text):
+    def reference: Text = t"$name:$version"
+
+  object Pin:
+    def parse(text: Text): List[Pin] =
+      val pins: List[Optional[Pin]] = Lines.of(text).map(Lines.split).filter(_(0) == t"pin").map: pair =>
+        Lines.words(pair(1)) match
+          case List(reference, hash) if ObjectKey.validHex(hash) => reference.cut(t":") match
+            case List(name, number) if validName(name) => version(number).let(Pin(name, _, hash))
+            case _                                     => Unset
+
+          case _ =>
+            Unset
+
+      pins.compact
+
   // ---- The chain in a store ------------------------------------------------------------------
 
   // The index stand-in (decision 4): the ids of one zone's chain for a coordinate, oldest first,

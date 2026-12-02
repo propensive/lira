@@ -735,6 +735,26 @@ object NodeTests extends Suite(m"LIRA node tests"):
           toZone(c, release(two, docs(t"the next"))).version
         . assert(_ == Semver(1, 1, 2))
 
+        test(m"A pin is a name, a version and a manifest's hash; other lines are not read"):
+          val text = t"local 1\npin example.com/library:1.7.3 ${t"ab"*32}\npin example.com/other ../other\nstore /tmp\n"
+          Names.Pin.parse(text).map { pin => (pin.reference, pin.manifest) }
+
+        . assert(_ == List((t"example.com/library:1.7.3", t"ab"*32)))
+
+        test(m"A pinned reference is the release the store holds under that hash, whatever its version"):
+          val store = tempStore()
+          val dev = release(one, docs(t"unpublished"))
+          val ingested = store.ingest(Fixtures.bytes(one, docs(t"unpublished")))
+
+          val pin = Names.Pin(name, Semver(1, 7, 3), ingested.manifestHex)
+          Lira.read(Publishing.pinned(store, pin)).manifest.payload.hash == dev.manifest.payload.hash
+
+        . assert(identity)
+
+        test(m"A pin to a release the store lacks is an error"):
+          capture[NodeError](Publishing.pinned(tempStore(), Names.Pin(name, Semver(1, 7, 3), t"ab"*32))).detail
+        . assert(_.contains(t"not in the store"))
+
         test(m"The parent line may give the parent zone an alias"):
           val dir = tempStore().root
           Lines.write(dir / "node.tel", Lines.bytes(t"lira-node 1\nparent http://up.example:7471 ${t"ab"*32} group\n"))

@@ -393,6 +393,40 @@ private def resolveName
 
   given Stdio = cli.stdio
   val (name, version) = referenceOf(reference)
+  val pins = clientPath(t"local.tel")
+
+  val pin: Optional[Names.Pin] =
+    if !pins.existent() then Unset
+    else Names.Pin.parse(pins.read[Data].utf8).seek { pin => pin.name == name && version.let(_ == pin.version).or(false) }
+
+  pin.lay(resolveZones(name, version, reference, zone, from, out, fetching, config)): pin =>
+    val store = Store.default()
+    val bytes = Publishing.pinned(store, pin)
+    Out.println(pin.reference)
+    Out.println(t"pinned ${pin.manifest}")
+    Out.println(t"lira: ${pin.reference} is pinned by ${pins.encode}; no zone was asked")
+
+    if fetching then
+      out.let(clientPath(_)).lay(Out.println(store.objectPath(Store.Tier.Manifest, pin.manifest).encode)):
+        file =>
+          Lines.write(file, bytes)
+          Out.println(t"wrote ${file.encode}")
+
+    Exit.Ok
+
+private def resolveZones
+  ( name:      Text,
+    version:   Optional[Semver],
+    reference: Text,
+    zone:      Optional[Text],
+    from:      Optional[Text],
+    out:       Optional[Text],
+    fetching:  Boolean,
+    config:    Optional[Text] )
+  ( using cli: Cli )
+:   Exit = command:
+
+  given Stdio = cli.stdio
   val settings = settingsAt(configPathOf(config))
   val target = zoneTarget(zone, from, settings)
 

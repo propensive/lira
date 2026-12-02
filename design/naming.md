@@ -149,9 +149,32 @@ must assign again against it.
 **In a zone of several nodes** one node's acceptance is not enough to be authoritative. The
 design is a per-module chain in which a record **commits when a majority of the admitted set
 signs it**; those signatures are a **certificate** that anyone knowing the admitted set can check
-offline. Publications to different modules never contend. This is designed and not yet built: a
-node whose zone has more than one admitted member refuses a name record with 501. The round that
-breaks a split vote is open (§12).
+offline. Publications to different modules never contend.
+
+The votes are gathered by **single-decree Paxos on the slot after the chain's head**, the node
+that received the record acting as proposer:
+
+1. it sends every member a ballot for the slot, and a member **promises** to accept nothing
+   lower, reporting any record it has already accepted there;
+2. with a majority's promises it proposes its own record — or, if any promise reported one, the
+   record accepted under the highest ballot — and each member that checks the record for itself
+   (as §3 has it) and has promised nothing higher **accepts**, answering with its signature over
+   the record's id;
+3. with a majority's signatures it has the certificate. It commits, and tells the others, who
+   check the certificate and commit.
+
+A proposer that is outbid bids again, higher. One that cannot reach a majority answers 503 and
+nothing is bound. One that stops between steps 2 and 3 leaves a record a majority may have
+accepted: the next proposer for that slot finds it in the promises and commits *it*, and its own
+publisher is told the head has moved — exactly as if it had arrived a moment later. Two records
+can therefore never both be certified for one slot, which settles the split vote.
+
+What a node has promised and accepted is kept on disk beside the chain's index, so a restart
+does not let it vote twice. The certificate is a self-verifying object under
+`lira/1:name-certificate`, published beside the record, so anti-entropy carries both, and a node
+that missed the commit builds the same chain from them: **in a zone with admitted members, a
+record is in the chain only if a valid certificate for it is held.** A machine's own zone that
+has never been given an admitted set has no certificates; its one node's word is all there is.
 
 ## 5. Promotion
 
@@ -180,7 +203,12 @@ promotes to `public`:
 Neither of them rebuilds anything. Bob can publish to `public` once the snapshot he requires is
 in a lineage published there, and not before.
 
-`lira promote` is not built yet.
+`lira promote <name>[:<version>]` does this from the local zone to the parent, or to the zone
+or node named. The wider zone checks a promoted record as it checks any other. Since the
+manifest arrives as its first zone signed it, signatures by keys the wider zone does not know
+are left alone, and those it does know must verify; what authorises the publication there is the
+record's signature, by one of its writers. A release that cannot go as it is is assigned again
+under the publisher's intent (`--major`, `--patch`), and the command says so.
 
 ## 6. Divergence
 
@@ -226,17 +254,23 @@ names, so it takes over that document's hosting and directory planes.
 
 ## 8. Pins
 
-A pin overrides resolution for one checkout: a line such as
+A pin overrides resolution for one checkout: a line in the project's `local.tel` such as
 
 ```text
-propensive.dev/orthant:1.7.3 234e8f729cd87b3423a749…
+pin propensive.dev/orthant:1.7.3 <manifest hash, 64 hex digits>
 ```
 
-says that when `lira` is asked for that version it serves the release with that hash. A public
-release is then simply that version resolving with the pin removed. Pins are an overlay in
-`local.tel`, building on the `pin` record of [`fury.md`](fury.md) §11, and a release built
-against a pin is unpublishable until the pin is lifted (↯/a.1.18), with no new rule. Not built
-yet; the record's exact form is open (§12).
+says that when `lira` is asked for that version here it serves the release with that hash,
+whatever version — if any — the release itself carries, and without asking any zone. A public
+release is then simply that version resolving with the pin removed. `lira resolve` and
+`lira fetch` read `local.tel` in the working directory and say when a pin answered.
+
+A pin is satisfied **from the store alone** (`lira add` the file first): it stands for a build
+this checkout already has. It is the `pin` record of [`fury.md`](fury.md) §11 with a hash as its
+origin; pins whose origin is a path or a commit are Fury's to read and are passed over here. A
+release built against a pin is unpublishable until the pin is lifted (↯/a.1.18), with no new
+rule — recording the build pin in a dependent's manifest is the build tool's part, and is not
+done here.
 
 ## 9. Storage
 
@@ -255,7 +289,7 @@ checked against the records on every read and rebuilt from them in the same way.
 
 ## 10. Commands and routes
 
-**In the first slice:**
+**Built:**
 
 - `lira publish <file> <name> [--zone local|<alias>] [--to <url>] [--writer <key-file>]
   [--major] [--patch] [--onto <x>|<x.y>]` — gather the module's records visible from the target
@@ -270,16 +304,23 @@ checked against the records on every read and rebuilt from them in the same way.
   release, check it against the record, and keep it in the store. An argument that is an object
   key or a bare hash is still fetched as an object.
 - an optional third word on the `parent` line of `node.tel`: the parent zone's alias.
+- `lira promote <name>[:<version>] [--zone <alias>] [--to <url>] [--writer <key-file>]` —
+  promotion, §5.
+- pins in `local.tel`, §8.
 - **the `local` zone is worked on in process**, with no server: the store, the machine's key
   (generated on first use, and a writer of its own zone by definition), and `node.tel` if there
   is one for its parent.
 
 | Method | Path                    | Answer                                                           |
 | ------ | ----------------------- | ---------------------------------------------------------------- |
-| `PUT`  | `/lira/v1/names/<name>` | 201 bound (200 if it already was); 409 the head has moved, with the head; 403 not a writer; 400 the record is malformed, its objects are not held, or the zone derives another version; 501 in a zone of more than one node |
+| `PUT`  | `/lira/v1/names/<name>` | 201 bound (200 if it already was); 409 the head has moved, with the head; 403 not a writer; 400 the record is malformed, its objects are not held, or the zone derives another version; 503 a majority of the zone did not answer |
 | `GET`  | `/lira/v1/names/<name>` | the zone's chain for the name, then each ancestor's as its parent reports them, each behind a `chain <zone-id>` line; always 200 |
 
-The name is the whole coordinate, slashes and all. A client checks what it is given: the
+| `POST` | `/lira/v1/names-prepare/<name>` | a member's ballot for the slot after a head: 200 promised, with any record already accepted; 409 the head has moved, or a higher ballot is promised |
+| `POST` | `/lira/v1/names-accept/<name>` | a member's proposal, ballot and record: 200 this node's vote; otherwise as a `PUT` would refuse it |
+| `POST` | `/lira/v1/names-commit/<name>` | a certificate and its record: 200 committed; 403 the certificate shows no majority |
+
+The three `POST`s are peer-authenticated, as replication is (node.md §4). The name is the whole coordinate, slashes and all. A client checks what it is given: the
 manifest and envelope bytes against the record's keys, and that the release they make is the one
 the record describes. Beyond that, in the slice, it trusts its parent's answer about an ancestor
 zone's records (§12). Ancestors' records are relayed, not cached, so a name published outside is
@@ -288,8 +329,8 @@ not resolvable offline.
 In code: `Names` (records, views, assignment, the zone's check, the chain in a store),
 `Publishing` (a named publication end to end), `ZoneNode.bind` (the commit point).
 
-**Still to come:** quorum commit and certificates (§4); `lira promote` (§5); the public zone's
-DNS rules and transparency log (§7); pins (§8); the RaTEL index (§9).
+**Still to come:** the public zone's DNS rules and transparency log (§7); the RaTEL index (§9);
+a client's own check of a certificate (§12).
 
 ## 11. Decisions recorded
 
@@ -327,13 +368,13 @@ is the record of where the design stands, not a claim that it is settled.
   changes — even major ones, but different major ones — needs a way to name such a branch in a
   version. This needs careful thought and nothing here decides it; until then the fork is
   refused (§3).
-- **The split vote in quorum commit.** Two writers may each get a minority of signatures for the
-  same slot. Something must break the tie and release the nodes that signed the loser (§4).
-- **An ancestor zone's authority.** Before certificates exist, a client checks a record from an
-  ancestor zone for self-consistency and otherwise trusts its parent. What a client must know
-  about an ancestor — its admitted set, its writers — to check more is undecided (§10).
-- **Pins.** The record's exact form, whether a pin may name a release the store does not hold,
-  and how it sits beside fury.md's `pin <coordinate> <origin>` (§8).
+- **An ancestor zone's authority.** A node checks certificates against its own zone's admitted
+  set. A client does not yet check an ancestor zone's: it checks a release against its record
+  and otherwise trusts its parent. To do more it must learn that zone's admitted set and be able
+  to verify it, and an admission record names its operator only by fingerprint; certificates are
+  not yet on the wire to clients either (§10).
+- **Pins.** Whether a pin may name a release the store does not hold, whether a bare name
+  should honour a pin, and a user-global `local.tel` beside the project's (§8).
 - **Publishing several modules at once.** Modules released together need each other's snapshots
   published, in order, and a per-module chain gives no transaction across modules
   (gaps.md §5 question 4).
@@ -342,7 +383,8 @@ is the record of where the design stands, not a claim that it is settled.
 - **A version baked into a binary.** A build that writes its own version into its payload defeats
   re-assignment: the number in the binary is then wrong after promotion. Whether such a program
   should read its version from the manifest at run time instead is undecided.
-- **What the slice leaves loose.** The name a release is published under need not match the
-  manifest's `module`; a machine with no admission records has a `local` zone with no id, so its
-  records name no zone; and publishing into `local` in process while `lira serve` runs on the
-  same store is not coordinated.
+- **What is still loose.** A release may be bound under its module name alone or under that
+  name in a domain, and nothing yet says which domain is whose outside the public zone's rules;
+  a machine with no admission records has a `local` zone with no id, so its records name no
+  zone; publishing into `local` in process while `lira serve` runs on the same store is not
+  coordinated; and a node rebuilds a chain's index by reading every record it holds.

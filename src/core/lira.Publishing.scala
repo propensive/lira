@@ -203,3 +203,19 @@ object Publishing:
     then abort(NodeError(t"the release found is not the one the record for ${record.reference} names"))
 
     bytes
+
+  // The release a pin names, as a file. A pin is satisfied from the store alone: it stands for
+  // something this checkout already has, a build not yet published anywhere.
+  def pinned(store: Store, pin: Names.Pin): Data raises Io.Error raises StoreError raises NodeError =
+    val key = ObjectKey(ObjectKey.Domain.ManifestBytes, pin.manifest)
+    val absent: Text = t"${pin.reference} is pinned to ${pin.manifest}, which is not in the store"
+    val head = store.getObject(key).lest(NodeError(absent))
+    val manifest = store.decodeHead(head).lest(NodeError(t"${pin.manifest} is not a manifest"))
+
+    if !Names.names(pin.name, manifest.module)
+    then abort(NodeError(t"${pin.reference} is pinned to a release of ${manifest.module}"))
+
+    val payload = store.objectPath(Store.Tier.Payload, Names.hex(manifest.payload.hash))
+    if !payload.existent() then abort(NodeError(absent))
+    Names.file(head, payload.read[Data])
+

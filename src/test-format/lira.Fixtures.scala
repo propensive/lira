@@ -63,7 +63,10 @@ object Fixtures:
   // A release of `library` whose API is the first list and whose other content is the second:
   // adding to the first is a minor step, changing the second a patch, and removing from the
   // first a major one.
-  def release(api: List[(Text, Text)], extra: List[(Text, Text)]): Lira =
+  def release(api: List[(Text, Text)], extra: List[(Text, Text)]): Lira = Lira.read(bytes(api, extra))
+
+  // The same release as the bytes of its file.
+  def bytes(api: List[(Text, Text)], extra: List[(Text, Text)]): Data =
     def encode(text: Text): Data = codepages.utf8Codepage.encoded(text)
     def hash(data: Data): Lira.Hash = Lira.Hash(Lira.Hash.Domain.Blob, data)
     val registry = Discipline.Registry(List())
@@ -84,4 +87,4 @@ object Fixtures:
         payload   = Lira.Manifest.Payload(t"brotli", 0L, hash(encode(t"-"))) )
 
     val blobs = (apiItems + extraItems).map { pair => pair(1) }
-    Lira.read(Lira.assemble(manifest, blobs :+ tree.encode :+ atomsData))
+    Lira.assemble(manifest, blobs :+ tree.encode :+ atomsData)

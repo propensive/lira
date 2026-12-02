@@ -41,6 +41,7 @@ check one against the other, which is what makes a node trusted for nothing. The
 | `lira/1:blob`           | `blob/`          | one decompressed blob                   |
 | `lira/1:derivative`     | `derivative/`    | a canonical derivative artifact         |
 | `lira/1:name`           | `name/`          | a name record (naming.md §2)            |
+| `lira/1:name-certificate` | `certificate/` | a majority's votes for a name record (naming.md §4) |
 
 `payload.hash` (spec §8.4) is over the *decompressed* stream and needs a manifest to verify, so
 it is not a wire key. The envelope therefore carries a second name, `lira/1:payload-bytes`, and
