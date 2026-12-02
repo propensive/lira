@@ -5,7 +5,7 @@ a **zone** of nodes that converge on one published set, serve any object by hash
 publications from authorised writers, and look upward to a parent zone for what they lack.
 This is the *host* role of tool.md §6 built out; the directory, mirror and witness roles, and
 the naming/resolution layer above the filestore, are untouched here and are designed to be
-additive to it.
+additive to it. Naming is designed in [`naming.md`](naming.md).
 
 The base layer is deliberately the easiest thing there is to replicate. A zone's state is a
 grow-only set of self-verifying objects: merge is union, two sides of a partition reconcile by
@@ -25,7 +25,7 @@ special-cased as "local".
 Objects are zone-agnostic — the same hash is the same object everywhere — so publishing *into* a
 zone decides only where the bytes are replicated and visible. A later publication upward (an
 object re-`PUT` into the parent zone by a writer for it) is the same operation at the next
-level; conflict resolution between versions and zones belongs to naming and is deferred.
+level; conflict resolution between versions and zones belongs to naming (naming.md §5, §6).
 
 ## 2. Objects and keys
 
@@ -40,12 +40,15 @@ check one against the other, which is what makes a node trusted for nothing. The
 | `lira/1:payload-bytes`  | `payload-bytes/` | the compressed payload envelope, whole  |
 | `lira/1:blob`           | `blob/`          | one decompressed blob                   |
 | `lira/1:derivative`     | `derivative/`    | a canonical derivative artifact         |
+| `lira/1:name`           | `name/`          | a name record (naming.md §2)            |
+| `lira/1:name-certificate` | `certificate/` | a majority's votes for a name record (naming.md §4) |
 
 `payload.hash` (spec §8.4) is over the *decompressed* stream and needs a manifest to verify, so
 it is not a wire key. The envelope therefore carries a second name, `lira/1:payload-bytes`, and
 the store keeps it under both: `payload/<payload.hash>` for the local tool and
 `payload-bytes/<envelope hash>` for the network, one hard link where the filesystem allows. The
-link from `payload.hash` to envelope hash is a naming-layer concern.
+link from `payload.hash` to envelope hash is a naming-layer concern: a name record carries both
+(naming.md §2).
 
 On the wire the object route carries the domain, slashes and all:
 `/lira/v1/objects/lira/1:blob/<hex>`.
@@ -121,6 +124,7 @@ bytes, verified by recomputation.
 | `POST` | `/lira/v1/set/leaves`          | the keys under the subtree hashes posted, capped, for collapsing small subtrees in one round trip |
 | `POST` | `/lira/v1/gossip`              | peer-authenticated push-pull of §6                                 |
 | `GET`  | `/lira/v1/admission`           | the admitted set's records                                         |
+| `GET`/`PUT` | `/lira/v1/names/<name>`   | a name's chains, and binding a name record (naming.md §10)         |
 
 **The quorum put.** The receiving node verifies the writer and the bytes, publishes locally,
 pushes to every other member whose endpoint it knows, in parallel, and counts
@@ -166,7 +170,7 @@ key node.key
 seed https://b.example:7471
 operator keys/alice.pub
 writer keys/ci.pub
-parent https://public.example:7471 <zone-id>
+parent https://public.example:7471 <zone-id> public
 put-timeout 10s   gossip-interval 15s   sync-interval 60s   max-object 268435456
 ```
 
@@ -187,7 +191,8 @@ Paths resolve against the file's directory; the admitted set lives beside it as 
   the store, and write it to `--out` or print its store path.
 
 A published file is only bytes under a hash: a `.lira` file is not decomposed into its manifest,
-envelope and blobs, and nothing records a name for it. Both belong to the naming layer.
+envelope and blobs, and nothing records a name for it. Both belong to the naming layer:
+`lira publish <file> <name>` does both (naming.md §10).
 
 `lira serve` runs inside the Ethereal daemon today and stops on the forwarded signal; because
 `lira quit` would also stop it, a plain entry point without Ethereal is the intended shape for
@@ -217,7 +222,8 @@ marked † were the non-recommended option, chosen deliberately.
 12. One model all the way down: a per-computer instance is a one-node zone (§1).
 13. A zone's identity is the id of its genesis admit record (§4).
 14. Delegation to the parent is a cached read path; upward publishing is `lira publish`, one
-    object at a time (§7, §8).
+    object at a time (§7, §8). Publishing and promoting a *named* release is naming.md's (§4, §5
+    there).
 
 ## 10. Open questions
 
@@ -226,4 +232,6 @@ marked † were the non-recommended option, chosen deliberately.
   fingerprint the node signs, pinned by clients), as fury.md §8 intends for the swarm.
 - The plain entry point for `serve` outside Ethereal (§8).
 - The `listen` address: the listener currently binds all interfaces when not loopback.
-- Upward publishing, and what the naming layer records about zone membership of an object.
+- Upward publishing of a set. What the naming layer records about an object's zone is answered
+  by the name record's `zone` field (naming.md §2); promotion is designed there (§5) and not
+  yet built.

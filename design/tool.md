@@ -442,6 +442,9 @@ The compositions are the deployment stories: a developer's laptop is an implicit
 host; a company mirror is host + mirror; the public directory is directory, optionally + host;
 a full independent replica is all four.
 
+Under [`naming.md`](naming.md) the host and directory roles meet in every zone: a zone binds
+names as well as holding bytes, and the public directory is the outermost zone (§7 there).
+
 ## 7. The Store API
 
 The network face of the store, named abstractly; wire formats are deferred to the protocol

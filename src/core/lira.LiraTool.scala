@@ -118,8 +118,10 @@ val Fsck =
 val Serve = Subcommand("serve", "run this machine as a node of its zone", group = NodeGroup)
 val Sync = Subcommand("sync", "fetch what a peer has published that this store lacks", group = NodeGroup)
 val NodeCmd = Subcommand("node", "manage the zone's admitted set (admit/retire/ls)", group = NodeGroup)
-val Publish = Subcommand("publish", "publish a file into a node's zone, printing its key", group = NodeGroup)
-val Fetch = Subcommand("fetch", "fetch an object by its key from a node into the store", group = NodeGroup)
+val Publish = Subcommand("publish", "publish a file into a zone, by its key or under a name", group = NodeGroup)
+val Fetch = Subcommand("fetch", "fetch an object by its key, or a release by its name, into the store", group = NodeGroup)
+val Promote = Subcommand("promote", "publish a locally named release in a wider zone", group = NodeGroup)
+val Resolve = Subcommand("resolve", "show the release a name and version resolve to", group = NodeGroup)
 val Key = Subcommand("key", "generate a node, operator or writer key (gen)", group = NodeGroup)
 
 val Install =
@@ -150,11 +152,14 @@ val Operator = Flag[Text]("operator", false, Nil, "the operator key file that si
 val To = Flag[Text]("to", false, Nil, "the URL of the node to publish to (default: the parent zone)")
 val From = Flag[Text]("from", false, Nil, "the URL of the node to fetch from (default: the parent zone)")
 val Writer = Flag[Text]("writer", false, Nil, "the writer key file that signs a publication (default: the node key)")
+val Zone = Flag[Text]("zone", false, Nil, "the zone to publish into or resolve from: local, or the parent's alias")
+val Onto = Flag[Text]("onto", false, Nil, "the series a named release extends, as a major or major.minor")
+val Patch = Flag[Unit]("patch", false, Nil, "refuse a named release whose API has changed")
 
 // Every flag lira declares that takes a value, and takes exactly one.
 private val valueFlags: List[Flag] =
   List(Budget, DeltaBlob, Output, Realm, Classpath, Only, Owner, Config, Operator, To,
-      From, Writer)
+      From, Writer, Zone, Onto)
 
 // The POSIX interpreter's own reading of the commandline. `arguments` is the raw list, flags and
 // all, so a command matching an exact arity would fail the moment a flag appeared among them;
@@ -337,18 +342,62 @@ object LiraTool uses parasite.threads, surveillance.Watcher:
           val writer = flagText(Writer, t"key-file")
           val config = flagText(Config, t"file")
 
+          val zone = flagText(Zone, t"zone")
+          val onto = flagText(Onto, t"series")
+          val major = Major().present
+          val patch = Patch().present
+
           rest match
-            case Pathname(file) :: Nil => execute(publishFile(file.encode, to, writer, config))
-            case _                     => execute(usage(usageHelp(), Exit.Fail(1)))
+            case Pathname(file) :: Nil =>
+              execute(publishFile(file.encode, to, writer, config))
+
+            case Pathname(file) :: name :: Nil =>
+              val series = onto.let(Names.Series.parse(_))
+
+              if onto.present && series.absent then execute(usage(usageHelp(), Exit.Fail(1))) else
+                val intent = Names.Intent(major, patch, series)
+                execute(publishNamed(file.encode, name(), zone, to, writer, intent, config))
+
+            case _ =>
+              execute(usage(usageHelp(), Exit.Fail(1)))
 
         case Fetch() :: rest =>
           val from = flagText(From, t"url")
           val out = flagText(Output, t"file")
           val config = flagText(Config, t"file")
 
+          val zone = flagText(Zone, t"zone")
+
+          // A key or a blob's bare hash is an object; anything else is a name.
           rest match
-            case hash :: Nil => execute(fetchObject(hash(), from, out, config))
-            case _           => execute(usage(usageHelp(), Exit.Fail(1)))
+            case hash :: Nil if objectKeyOf(hash()).present =>
+              execute(fetchObject(hash(), from, out, config))
+
+            case reference :: Nil =>
+              execute(resolveName(reference(), zone, from, out, true, config))
+
+            case _ =>
+              execute(usage(usageHelp(), Exit.Fail(1)))
+
+        case Promote() :: rest =>
+          val to = flagText(To, t"url")
+          val writer = flagText(Writer, t"key-file")
+          val config = flagText(Config, t"file")
+          val zone = flagText(Zone, t"zone")
+          val intent = Names.Intent(Major().present, Patch().present, Unset)
+
+          rest match
+            case reference :: Nil => execute(promoteName(reference(), zone, to, writer, intent, config))
+            case _                => execute(usage(usageHelp(), Exit.Fail(1)))
+
+        case Resolve() :: rest =>
+          val from = flagText(From, t"url")
+          val zone = flagText(Zone, t"zone")
+          val config = flagText(Config, t"file")
+
+          rest match
+            case reference :: Nil => execute(resolveName(reference(), zone, from, Unset, false, config))
+            case _                => execute(usage(usageHelp(), Exit.Fail(1)))
 
         case Install() :: _           => execute(installCompletions())
         case Help() :: _              => execute(usage(usageHelp(), Exit.Ok))
@@ -417,9 +466,17 @@ private def usage(help: Optional[Help], exit: Exit)(using cli: Cli): Exit =
   Out.println(t"  node                     admit <public-key-file>|retire <fingerprint>|ls; admit and")
   Out.println(t"                           retire take --operator <key-file>")
   Out.println(t"  key                      gen <file>; writes <file> and <file>.pub")
-  Out.println(t"  publish                  a file; --to names the node and --writer the key that signs")
-  Out.println(t"  fetch                    a key, or a blob's bare hash; --from names the node and")
+  Out.println(t"  publish                  a file; --to names the node and --writer the key that signs.")
+  Out.println(t"                           With a name after it (example.com/library), a .lira file is")
+  Out.println(t"                           given the next version in --zone (default local): --major")
+  Out.println(t"                           permits a breaking release, --patch refuses an API change,")
+  Out.println(t"                           and --onto extends an older series (design/naming.md §4)")
+  Out.println(t"  fetch                    a key, a blob's bare hash, or a name with an optional")
+  Out.println(t"                           :version; --from names the node, --zone a zone, and")
   Out.println(t"                           --out a file to write, else the store path is printed")
+  Out.println(t"  resolve                  a name with an optional :version; prints its name record")
+  Out.println(t"  promote                  a name with an optional :version, bound in the local zone;")
+  Out.println(t"                           --zone or --to names the wider zone (default: the parent)")
   Out.println(t"")
   Out.println(t"A `+<tag>` argument to `harvest` sanctions that release as a major — a removal")
   Out.println(t"in the vendor's history — beginning a fresh lineage.")

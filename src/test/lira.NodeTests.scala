@@ -419,4 +419,349 @@ object NodeTests extends Suite(m"LIRA node tests"):
 
         child.stop()
 
+      suite(m"Names (design/naming.md)"):
+        def release(api: List[(Text, Text)], extra: List[(Text, Text)]): Lira =
+          Fixtures.release(api, extra)
+
+        val one = List((t"a/A.class", t"alpha one"))
+        val two = one + List((t"a/B.class", t"beta"))
+        val other = List((t"a/C.class", t"gamma"))
+        def docs(text: Text): List[(Text, Text)] = List((t"doc/readme.md", text))
+        val name = t"example.com/library"
+        val team = NodeKey.generate()
+
+        // The `group` zone: one node, served, with the team's key as its writer.
+        val g = new Member(tempStore(), NodeKey.generate(), freePort())
+        val groupOperator = NodeKey.generate()
+        val groupGenesis = admit(g, now, groupOperator, Unset)
+        val group = groupGenesis.id
+
+        g.node = ZoneNode
+          ( g.store, g.key, g.config(List(), List(groupOperator.publicKey), List(team.publicKey), Unset),
+            Admission.Set(List(groupGenesis)) )
+
+        g.start()
+
+        // The `local` zone: in process, never served, its own key its only writer.
+        val l = new Member(tempStore(), NodeKey.generate(), freePort())
+
+        val local = ZoneNode
+          ( l.store, l.key, l.config(List(), List(), List(), (g.url, group)).trusting(l.key.publicKey),
+            Admission.Set.empty )
+
+        val client = tempStore()
+
+        def toGroup(release: Lira, intent: Names.Intent = Names.Intent()): Names.Record =
+          Publishing.remote(client, g.url, team, release, name, intent)
+
+        // A record made by hand for a release given `version` whatever its changes, with its
+        // objects already put: what a writer who ignored the algebra would send.
+        def forged(release: Lira, version: Semver, previous: Optional[Text]): Names.Record =
+          val manifest = release.manifest.copy(version = version)
+          val bytes = Publishing.signedFile(release, manifest, team)
+          val ingested = client.ingest(bytes)
+          val view = Names.View(List(Names.Chain(group, List())))
+          val made = Publishing.record(name, view, Lira.read(bytes), ingested.manifestHex, team)
+          val head = client.fetch(Store.Tier.Manifest, ingested.manifestHex)
+          PeerClient.publish(g.url, team, made.manifestKey, head)
+          PeerClient.publish(g.url, team, made.envelopeKey, Lira.read(bytes).compressed)
+
+          Names.Record.make(name, version, made.snapshot, made.manifest, made.payload, made.envelope,
+              previous, Unset, group, now, team)
+
+        test(m"A name is segments joined by dots and slashes"):
+          List(t"example.com/library", t"a", t"a..b", t"/a", t"a/", t"A/b", t"a:b").map(Names.validName(_))
+        . assert(_ == List(true, true, false, false, false, false, false))
+
+        test(m"A record survives rendering and reading, and verifies by its writer alone"):
+          val record = Names.Record.make(name, Semver(1, 2, 3), t"aa"*32, t"bb"*32, t"cc"*32, t"dd"*32,
+              t"ee"*32, Unset, group, now, team)
+
+          val back = Names.Record.parse(record.render)
+
+          (back.let(_.id) == record.id, back.let(_.verifies(team.publicKey)),
+              back.let(_.verifies(stranger.publicKey)))
+
+        . assert(_ == (true, true, false))
+
+        test(m"A record whose text is altered no longer verifies"):
+          val record = Names.Record.make(name, Semver(1, 2, 3), t"aa"*32, t"bb"*32, t"cc"*32, t"dd"*32,
+              Unset, Unset, group, now, team)
+
+          Names.Record.parse(record.render.sub(t"version 1.2.3", t"version 1.2.4"))
+          . let(_.verifies(team.publicKey))
+
+        . assert(_ == false)
+
+        test(m"A name's first release is 1.0.0"):
+          toGroup(release(one, List())).version
+        . assert(_ == Semver(1, 0, 0))
+
+        test(m"A change outside the API is the next patch"):
+          toGroup(release(one, docs(t"first"))).version
+        . assert(_ == Semver(1, 0, 1))
+
+        test(m"An addition to the API is the next minor"):
+          toGroup(release(two, List())).version
+        . assert(_ == Semver(1, 1, 0))
+
+        test(m"A removal is refused unless a major is asked for"):
+          capture[Lira.Error](toGroup(release(other, List()))).reason match
+            case Lira.Error.Reason.UngradedSuccessor(_) => true
+            case _                                     => false
+
+        . assert(identity)
+
+        test(m"A removal with --major begins the next major"):
+          toGroup(release(other, List()), Names.Intent(major = true)).version
+        . assert(_ == Semver(2, 0, 0))
+
+        test(m"--patch refuses a release whose API has changed"):
+          val changed = other + List((t"a/D.class", t"delta"))
+          capture[NodeError](toGroup(release(changed, List()), Names.Intent(patch = true))).detail
+
+        . assert(_.contains(t"--patch"))
+
+        test(m"--onto extends an older series with a patch"):
+          val intent = Names.Intent(onto = Names.Series(1, 1))
+          toGroup(release(two, docs(t"second")), intent).version
+
+        . assert(_ == Semver(1, 1, 1))
+
+        test(m"--onto refuses a release that would fork the lineage"):
+          val intent = Names.Intent(onto = Names.Series(1, 0))
+          capture[NodeError](toGroup(release(two, docs(t"third")), intent)).detail
+
+        . assert(_.contains(t"fork"))
+
+        test(m"A publication by a stranger is refused"):
+          capture[NodeError]:
+            Publishing.remote(client, g.url, stranger, release(other, docs(t"x")), name, Names.Intent())
+
+          . detail
+
+        . assert(_.contains(t"403"))
+
+        test(m"The zone derives the version itself, and refuses a record that disagrees"):
+          val head: Optional[Text] = g.node.chain(name).last.let(_.id)
+          val record = forged(release(other, docs(t"forged")), Semver(2, 5, 0), head)
+          val reply = PeerClient.bind(g.url, record)
+          (status(reply), reply.let(_.text.contains(t"2.0.1")).or(false))
+
+        . assert(_ == (400, true))
+
+        test(m"A record that does not name the chain's head is a conflict"):
+          val record = forged(release(other, docs(t"stale")), Semver(2, 0, 1), Unset)
+          status(PeerClient.bind(g.url, record))
+
+        . assert(_ == 409)
+
+        test(m"The chain is the zone's releases in order"):
+          g.node.chain(name).map(_.version)
+        . assert(_ == List(Semver(1, 0, 0), Semver(1, 0, 1), Semver(1, 1, 0), Semver(2, 0, 0), Semver(1, 1, 1)))
+
+        test(m"A lost index is rebuilt from the records"):
+          java.nio.file.Files.delete:
+            java.nio.file.Path.of(t"${g.store.root.encode}/coord/$name/@chain".s)
+
+          Names.chain(g.store, g.node.admission, name).size
+
+        . assert(_ == 5)
+
+        test(m"A view survives the wire"):
+          PeerClient.view(g.url, name).let { view => (view.chains.size, view.chains.head.let(_.zone)) }
+        . assert(_ == (1, group))
+
+        test(m"A name resolves through the parent zone, the latest release by default"):
+          val view = local.view(name)
+
+          (view.resolve(Semver(1, 1, 0)).let(_.record.zone), view.resolve(Unset).let(_.record.version))
+
+        . assert(_ == (group, Semver(2, 0, 0)))
+
+        test(m"The release a name resolves to is fetched through the parent and is what it says"):
+          val record = local.view(name).resolve(Semver(1, 1, 1)).let(_.record).or(panic(m"unresolved"))
+          val bytes = Publishing.file(record, local.fetch(record.manifestKey), local.fetch(record.envelopeKey))
+          Lira.read(bytes).manifest.version
+
+        . assert(_ == Semver(1, 1, 1))
+
+        val mine = Publishing.local(local, release(other, docs(t"mine")), name, Names.Intent())
+
+        test(m"A local release is graded against the outer zone's and names the head it saw"):
+          (mine.version, mine.zone, mine.base == g.node.chain(name).last.let(_.id), local.chain(name).size,
+              g.node.chain(name).size)
+
+        . assert(_ == (Semver(2, 0, 1), Unset, true, 1, 5))
+
+        test(m"The local release resolves, undiverged, until the outer zone moves"):
+          local.view(name).resolve(Semver(2, 0, 1)).let { resolution => (resolution.record.id, resolution.diverged) }
+        . assert(_ == (mine.id, false))
+
+        val theirs = toGroup(release(other, docs(t"theirs")))
+
+        test(m"When the outer zone binds the same version later, the later binding wins, flagged"):
+          local.view(name).resolve(Semver(2, 0, 1)).let: resolution =>
+            (resolution.record.id, resolution.displaced.let(_.id))
+
+        . assert(_ == (theirs.id, mine.id))
+
+        val again = Publishing.local(local, release(other, docs(t"mine again")), name, Names.Intent())
+
+        test(m"The next local release is graded against the outer zone's later one"):
+          again.version
+        . assert(_ == Semver(2, 0, 2))
+
+        def promote(record: Names.Record): (Names.Record, Boolean) =
+          Publishing.promote
+            ( local.store, g.url, team, record, local.fetch(record.manifestKey).or(Data()),
+              local.fetch(record.envelopeKey).or(Data()), Names.Intent() )
+
+        val promoted = promote(again)
+
+        test(m"A release the outer zone would number the same is promoted as it is"):
+          (promoted(0).version, promoted(1), promoted(0).manifest == again.manifest, promoted(0).zone,
+              promoted(0).verifies(team.publicKey))
+
+        . assert(_ == (Semver(2, 0, 2), false, true, group, true))
+
+        test(m"A promoted release is no divergence"):
+          local.view(name).resolve(Semver(2, 0, 2)).let { resolution => (resolution.record.id, resolution.diverged) }
+        . assert(_ == (again.id, false))
+
+        test(m"Promoting it again changes nothing"):
+          (promote(again)(0).id, g.node.chain(name).size)
+        . assert(_ == (promoted(0).id, 7))
+
+        test(m"A release whose version was taken is assigned again, its payload untouched"):
+          val moved = promote(mine)
+          (moved(0).version, moved(1), moved(0).payload == mine.payload, moved(0).manifest == mine.manifest)
+
+        . assert(_ == (Semver(2, 0, 3), true, true, false))
+
+        // The zone of three nodes: a name is bound by a majority's votes (design/naming.md §4).
+        val shared = t"example.org/library"
+
+        def toZone(member: Member, release: Lira): Names.Record =
+          Publishing.remote(client, member.url, writer, release, shared, Names.Intent())
+
+        def chains: List[List[Semver]] = members.map(_.node.chain(shared).map(_.version))
+        val first = toZone(a, release(one, List()))
+
+        test(m"A name bound in a zone of several nodes is in every node's chain"):
+          members.map(_.node.chain(shared).map(_.id))
+        . assert(_ == List(List(first.id), List(first.id), List(first.id)))
+
+        test(m"Its certificate carries a majority's votes, and the other nodes hold it"):
+          val certificates: List[Optional[Names.Certificate]] =
+            b.store.keys().filter(_.domain == ObjectKey.Domain.Certificate).map: key =>
+              b.store.getObject(key).let { data => Names.Certificate.parse(data.utf8) }
+
+          certificates.compact.filter(_.record == first.id).map: certificate =>
+            (certificate.valid(admitted), certificate.voters(admitted).size >= 2)
+
+        . assert(_ == List((true, true)))
+
+        test(m"A certificate without a majority is not one"):
+          val vote = Names.Certificate.vote(first.id, a.key)
+          val forgery = Names.Certificate.vote(first.id, stranger)
+          Names.Certificate(first.id, zone, List(vote, forgery)).valid(admitted)
+
+        . assert(!_)
+
+        test(m"Any member takes the next publication"):
+          (toZone(b, release(one, docs(t"from b"))).version, chains.distinct.size)
+        . assert(_ == (Semver(1, 0, 1), 1))
+
+        test(m"A proposer that has been outbid bids again, higher"):
+          val head: Optional[Text] = a.node.chain(shared).last.let(_.id)
+          c.node.promise(shared, head, Names.Ballot(40, stranger.fingerprint))
+          b.node.promise(shared, head, Names.Ballot(40, stranger.fingerprint))
+          (toZone(a, release(one, docs(t"outbid"))).version, chains.distinct.size)
+
+        . assert(_ == (Semver(1, 0, 2), 1))
+
+        // Nodes are stopped and started here rather than inside a test: starting one needs the
+        // supervisor.
+        c.stop()
+        val minor = toZone(a, release(two, List())).version
+        val behind = c.node.chain(shared).size
+        c.start()
+        c.node.pull(a.url)
+
+        test(m"A majority is enough, and the node that missed it catches up by anti-entropy"):
+          (minor, behind, c.node.chain(shared).size)
+        . assert(_ == (Semver(1, 1, 0), 3, 4))
+
+        b.stop()
+        c.stop()
+        val refusal = capture[NodeError](toZone(a, release(two, docs(t"half way")))).detail
+        b.start()
+        c.start()
+
+        test(m"Without a majority nothing is bound"):
+          (refusal.contains(t"majority"), a.node.chain(shared).size)
+        . assert(_ == (true, 4))
+
+        // A record two of the three nodes have accepted, whose proposer then stopped: nobody
+        // was told it was committed, and nobody may now choose another for its slot.
+        val stranded: Names.Record =
+          val view = a.node.view(shared)
+          val previous = view.base(Unset).let(a.node.release(_))
+          val dev = release(two, docs(t"half way"))
+          val bytes = Publishing.signedFile(dev, Names.assign(shared, dev, view, Names.Intent(), previous), writer)
+          val ingested = client.ingest(bytes)
+          val made = Publishing.record(shared, view, Lira.read(bytes), ingested.manifestHex, writer)
+          PeerClient.publish(a.url, writer, made.manifestKey, client.fetch(Store.Tier.Manifest, ingested.manifestHex))
+          PeerClient.publish(a.url, writer, made.envelopeKey, Lira.read(bytes).compressed)
+          val ballot = Names.Ballot(90, a.key.fingerprint)
+          a.node.promise(shared, made.previous, ballot)
+          b.node.promise(shared, made.previous, ballot)
+          a.node.accept(ballot, made)
+          b.node.accept(ballot, made)
+          made
+
+        test(m"A record accepted but never committed is in no chain"):
+          chains.map(_.size)
+        . assert(_ == List(4, 4, 4))
+
+        test(m"A publication left half way is finished by the next proposer, ahead of its own"):
+          val outcome = capture[NodeError](toZone(c, release(two, docs(t"the next")))).detail
+          (outcome.contains(t"meanwhile"), members.map(_.node.chain(shared).last.let(_.id)))
+
+        . assert(_ == (true, List(stranded.id, stranded.id, stranded.id)))
+
+        test(m"After which the next publication goes through"):
+          toZone(c, release(two, docs(t"the next"))).version
+        . assert(_ == Semver(1, 1, 2))
+
+        test(m"A pin is a name, a version and a manifest's hash; other lines are not read"):
+          val text = t"local 1\npin example.com/library:1.7.3 ${t"ab"*32}\npin example.com/other ../other\nstore /tmp\n"
+          Names.Pin.parse(text).map { pin => (pin.reference, pin.manifest) }
+
+        . assert(_ == List((t"example.com/library:1.7.3", t"ab"*32)))
+
+        test(m"A pinned reference is the release the store holds under that hash, whatever its version"):
+          val store = tempStore()
+          val dev = release(one, docs(t"unpublished"))
+          val ingested = store.ingest(Fixtures.bytes(one, docs(t"unpublished")))
+
+          val pin = Names.Pin(name, Semver(1, 7, 3), ingested.manifestHex)
+          Lira.read(Publishing.pinned(store, pin)).manifest.payload.hash == dev.manifest.payload.hash
+
+        . assert(identity)
+
+        test(m"A pin to a release the store lacks is an error"):
+          capture[NodeError](Publishing.pinned(tempStore(), Names.Pin(name, Semver(1, 7, 3), t"ab"*32))).detail
+        . assert(_.contains(t"not in the store"))
+
+        test(m"The parent line may give the parent zone an alias"):
+          val dir = tempStore().root
+          Lines.write(dir / "node.tel", Lines.bytes(t"lira-node 1\nparent http://up.example:7471 ${t"ab"*32} group\n"))
+          NodeConfig.read(dir / "node.tel").parentAlias
+
+        . assert(_ == t"group")
+
+        g.stop()
+
       members.each(_.stop())

@@ -45,7 +45,7 @@ import alphabets.hexLowerCase
 object ObjectKey:
   object Domain:
     // No predef, so the cases are listed rather than taken from `values` (an `Array`).
-    val all: List[Domain] = List(ManifestBytes, PayloadBytes, Blob, Derivative)
+    val all: List[Domain] = List(ManifestBytes, PayloadBytes, Blob, Derivative, Name, Certificate)
 
     def parse(text: Text): Optional[Domain] = all.seek(_.text == text)
 
@@ -57,6 +57,8 @@ object ObjectKey:
     case PayloadBytes  extends Domain(t"lira/1:payload-bytes",  Store.Tier.PayloadBytes)
     case Blob          extends Domain(t"lira/1:blob",           Store.Tier.Blob)
     case Derivative    extends Domain(t"lira/1:derivative",     Store.Tier.Derivative)
+    case Name          extends Domain(t"lira/1:name",           Store.Tier.Name)
+    case Certificate   extends Domain(t"lira/1:name-certificate", Store.Tier.Certificate)
 
   val hexLength: Int = 64
 

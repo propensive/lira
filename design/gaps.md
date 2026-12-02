@@ -90,9 +90,12 @@ Statements exist; the `dts.md`-pattern documents do not:
 - **`build.lock`** — designed in [`fury.md`](fury.md) §12: content (dependency, tool,
   component and host resolutions with proofs and STH), the stale-lock rule, `--update`,
   `--lock`; `lock.schema.tel` drafted. Awaiting the worked file.
-- **The publishing workflow** — the largest undesigned area: the publish command's
-  UX, signing, version-assignment flow, promotion of development releases,
-  multi-module publication ordering (co-publication, §5 question 4).
+- **The publishing workflow** — now designed in [`naming.md`](naming.md): the publish
+  command and its intent flags, the three signatures, per-zone version assignment, and
+  promotion. Built: publishing by name with a derived version, resolution through the
+  parent, quorum commit with certificates, promotion, and hash pins. Still open there:
+  the public zone's DNS rules and transparency log, multi-module publication ordering
+  (co-publication, §5 question 4), and LTS streams.
 - **`registry.tel`** (formerly `universes.tel`) — designed in [`fury.md`](fury.md) §7:
   one document, sibling `.tool.tel` descriptors, published layers for extension;
   `registry.schema.tel` drafted. Awaiting the content transcribed from

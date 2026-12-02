@@ -180,3 +180,14 @@ object PeerClient:
   def fetch(url: Text, key: ObjectKey): Optional[Data] =
     get(t"$url${ZoneNode.objectPath(key)}").let: reply =>
       if reply.ok && key.verify(reply.body) then reply.body else Unset
+
+  // The chains a node can see for a coordinate — its own zone's and its ancestors' — as it
+  // reports them (design/naming.md §3). The records are unverified testimony until the release
+  // they name has been fetched and compared with them.
+  def view(url: Text, name: Text): Optional[Names.View] =
+    get(t"$url${ZoneNode.namePath(name)}").let: reply =>
+      if reply.ok then Names.View.parse(reply.text) else Unset
+
+  // A name record put to a node: it carries its own writer and signature.
+  def bind(url: Text, record: Names.Record): Optional[Reply] =
+    put(t"$url${ZoneNode.namePath(record.name)}", List(), record.bytes)

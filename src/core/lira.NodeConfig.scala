@@ -145,6 +145,7 @@ object NodeConfig:
     var operators = List[Data]()
     var writers = List[Data]()
     var parent: Optional[(Text, Text)] = Unset
+    var parentAlias: Optional[Text] = Unset
     var putTimeout = 10000L
     var gossipInterval = 15000L
     var syncInterval = 60000L
@@ -170,8 +171,15 @@ object NodeConfig:
         abort(NodeError(t"bad listen line: $line"))
 
     def parentLine(value: Text, line: Text): Unit = Lines.words(value) match
-      case List(url, zone) => parent = (url, zone)
-      case _                     => abort(NodeError(t"bad parent line: $line"))
+      case List(url, zone) =>
+        parent = (url, zone)
+
+      case List(url, zone, alias) =>
+        parent = (url, zone)
+        parentAlias = alias
+
+      case _ =>
+        abort(NodeError(t"bad parent line: $line"))
 
     Lines.of(path.read[Data].utf8).each: line =>
       if !line.starts(t"#") then Lines.split(line) match
@@ -191,7 +199,7 @@ object NodeConfig:
         case (keyword, _)                => abort(NodeError(t"unknown setting $keyword"))
 
     NodeConfig(listen, port, advertise, keyFile, seeds, operators, writers, parent, putTimeout,
-        gossipInterval, syncInterval, maxObject, admissionFile)
+        gossipInterval, syncInterval, maxObject, admissionFile, parentAlias)
 
 case class NodeConfig
   ( listen:         Text,
@@ -206,4 +214,11 @@ case class NodeConfig
     gossipInterval: Long,
     syncInterval:   Long,
     maxObject:      Long,
-    admissionFile:  Path on Linux )
+    admissionFile:  Path on Linux,
+    parentAlias:    Optional[Text] = Unset ):
+
+  // The same node, with one more key allowed to write: how a machine's own key comes to be a
+  // writer of its own zone when it is worked on in process (design/naming.md §2).
+  def trusting(writer: Data): NodeConfig =
+    NodeConfig(listen, port, advertise, keyFile, seeds, operators, writer :: writers, parent,
+        putTimeout, gossipInterval, syncInterval, maxObject, admissionFile, parentAlias)

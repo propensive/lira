@@ -294,3 +294,225 @@ private def fetchObject
       Out.println(t"wrote ${target.encode}")
 
   Exit.Ok
+
+// ---- Names (design/naming.md §11) ------------------------------------------------------------
+
+// Where a named command is aimed: this machine's own zone, worked on in process, or a node.
+private enum ZoneTarget:
+  case Local
+  case Remote(endpoint: Text)
+
+// `--to`/`--from` name a node outright; `--zone` names a zone this machine knows: `local`, or the
+// alias its configuration gives the parent.
+private def zoneTarget(zone: Optional[Text], url: Optional[Text], settings: Optional[NodeConfig])
+:   ZoneTarget raises NodeError =
+
+  url.let { url => ZoneTarget.Remote(endpointOf(url)) }.or:
+    zone.lay(ZoneTarget.Local): zone =>
+      if zone == t"local" then ZoneTarget.Local else
+        val parent: Optional[Text] =
+          settings.let { settings => if settings.parentAlias == zone then settings.parent.let(_(0)) else Unset }
+
+        ZoneTarget.Remote:
+          endpointOf(parent.lest(NodeError(t"$zone is not a zone this machine knows; name a node by its URL")))
+
+// This machine's own zone, as a node that is not serving: the store, the configuration if there
+// is one, and the machine's key — generated on first use — which is a writer here by definition.
+private def localZone(store: Store, path: Path on Linux)(using Stdio)
+:   ZoneNode raises Io.Error raises NodeError =
+
+  val settings = settingsAt(path)
+  val dir = path.parent.lest(NodeError(t"${path.encode} has no parent directory"))
+  def beside(name: Text): Path on Linux = unsafely(t"${dir.encode}/$name".as[Path on Linux])
+
+  val base = settings.or:
+    NodeConfig(t"127.0.0.1", NodeConfig.defaultPort, List(), beside(t"node.key"), List(), List(),
+        List(), Unset, 10000L, 15000L, 60000L, 268435456L, beside(t"admission.tel"))
+
+  val key = nodeKey(base)
+  val admission = Admission.Set.load(base.admissionFile).verified(base.operators)
+  ZoneNode(store, key, base.trusting(key.publicKey), admission)
+
+// Publishes a release under a name (design/naming.md §4, §5): the zone's visible releases decide
+// what it is graded against, the algebra decides its version, the writer signs the manifest that
+// carries it, and the name record — put last — is what makes it published.
+private def publishNamed
+  ( file:       Text,
+    name:       Text,
+    zone:       Optional[Text],
+    to:         Optional[Text],
+    writerFile: Optional[Text],
+    intent:     Names.Intent,
+    config:     Optional[Text] )
+  ( using cli: Cli )
+:   Exit = command:
+
+  given Stdio = cli.stdio
+  if !Names.validName(name) then abort(NodeError(t"$name is not a name such as example.com/library"))
+  val release = Lira.read(clientPath(file).read[Data])
+  val settings = settingsAt(configPathOf(config))
+
+  val bound: Names.Record = zoneTarget(zone, to, settings) match
+    case ZoneTarget.Local =>
+      Publishing.local(localZone(Store.default(), configPathOf(config)), release, name, intent)
+
+    case ZoneTarget.Remote(endpoint) =>
+      val keyFile = writerFile.let(clientPath(_)).or(settings.let(_.keyFile)).lest:
+        NodeError(t"--writer <key-file> is required: no node key is configured")
+
+      Publishing.remote(Store.default(), endpoint, NodeKey.load(keyFile), release, name, intent)
+
+  Out.println(bound.reference)
+  Out.println(t"record ${bound.id}")
+  Out.println(t"manifest ${bound.manifestKey.text}")
+  Exit.Ok
+
+// A reference as it is written: `<name>` or `<name>:<version>`.
+private def referenceOf(text: Text): (Text, Optional[Semver]) raises NodeError = text.cut(t":") match
+  case List(name) if Names.validName(name) =>
+    (name, Unset)
+
+  case List(name, version) if Names.validName(name) =>
+    (name, Names.version(version).lest(NodeError(t"$version is not a version such as 1.8.7")))
+
+  case _ =>
+    abort(NodeError(t"$text is not a reference such as example.com/library:1.8.7"))
+
+// Resolves a reference through the zones (design/naming.md §2, §7): the nearest zone answers
+// for itself and its ancestors. With `fetching`, the release is brought into the store, checked
+// against the record that named it, and written out if a file is named.
+private def resolveName
+  ( reference: Text,
+    zone:      Optional[Text],
+    from:      Optional[Text],
+    out:       Optional[Text],
+    fetching:  Boolean,
+    config:    Optional[Text] )
+  ( using cli: Cli )
+:   Exit = command:
+
+  given Stdio = cli.stdio
+  val (name, version) = referenceOf(reference)
+  val pins = clientPath(t"local.tel")
+
+  val pin: Optional[Names.Pin] =
+    if !pins.existent() then Unset
+    else Names.Pin.parse(pins.read[Data].utf8).seek { pin => pin.name == name && version.let(_ == pin.version).or(false) }
+
+  pin.lay(resolveZones(name, version, reference, zone, from, out, fetching, config)): pin =>
+    val store = Store.default()
+    val bytes = Publishing.pinned(store, pin)
+    Out.println(pin.reference)
+    Out.println(t"pinned ${pin.manifest}")
+    Out.println(t"lira: ${pin.reference} is pinned by ${pins.encode}; no zone was asked")
+
+    if fetching then
+      out.let(clientPath(_)).lay(Out.println(store.objectPath(Store.Tier.Manifest, pin.manifest).encode)):
+        file =>
+          Lines.write(file, bytes)
+          Out.println(t"wrote ${file.encode}")
+
+    Exit.Ok
+
+private def resolveZones
+  ( name:      Text,
+    version:   Optional[Semver],
+    reference: Text,
+    zone:      Optional[Text],
+    from:      Optional[Text],
+    out:       Optional[Text],
+    fetching:  Boolean,
+    config:    Optional[Text] )
+  ( using cli: Cli )
+:   Exit = command:
+
+  given Stdio = cli.stdio
+  val settings = settingsAt(configPathOf(config))
+  val target = zoneTarget(zone, from, settings)
+
+  val node: Optional[ZoneNode] = target match
+    case ZoneTarget.Local => localZone(Store.default(), configPathOf(config))
+    case _                => Unset
+
+  val view: Names.View = target match
+    case ZoneTarget.Remote(endpoint) =>
+      PeerClient.view(endpoint, name).lest(NodeError(t"no answer from $endpoint"))
+
+    case ZoneTarget.Local =>
+      node.let(_.view(name)).or(Names.View(List()))
+
+  val resolution = view.resolve(version).lest(NodeError(t"nothing is published as $reference"))
+  val record = resolution.record
+  Out.println(record.reference)
+  Out.println(t"record ${record.id}")
+  Out.println(t"zone ${record.zone.or(t"-")}")
+  Out.println(t"manifest ${record.manifestKey.text}")
+  Out.println(t"payload ${record.payload}")
+
+  resolution.displaced.let: displaced =>
+    Out.println:
+      t"lira: warning: zone ${displaced.zone.or(t"-")} bound ${displaced.reference} to another "
+      + t"release (record ${displaced.id}) before this one was published; it needs re-assigning"
+
+  if fetching then
+    val store = Store.default()
+
+    def held(key: ObjectKey): Optional[Data] = target match
+      case ZoneTarget.Remote(endpoint) => store.getObject(key).or(PeerClient.fetch(endpoint, key))
+      case ZoneTarget.Local            => node.let(_.fetch(key))
+
+    val bytes = Publishing.file(record, held(record.manifestKey), held(record.envelopeKey))
+    store.ingest(bytes)
+
+    out.let(clientPath(_)).lay(Out.println(store.objectPath(Store.Tier.Manifest, record.manifest).encode)):
+      file =>
+        Lines.write(file, bytes)
+        Out.println(t"wrote ${file.encode}")
+
+  Exit.Ok
+
+// Promotes a release from this machine's zone to a wider one (design/naming.md §5): the parent
+// by default, or the zone or node named.
+private def promoteName
+  ( reference:  Text,
+    zone:       Optional[Text],
+    to:         Optional[Text],
+    writerFile: Optional[Text],
+    intent:     Names.Intent,
+    config:     Optional[Text] )
+  ( using cli: Cli )
+:   Exit = command:
+
+  given Stdio = cli.stdio
+  val (name, version) = referenceOf(reference)
+  val settings = settingsAt(configPathOf(config))
+
+  val endpoint: Text = zoneTarget(zone, to.or(if zone.absent then settings.let(_.parent).let(_(0)) else Unset), settings) match
+    case ZoneTarget.Remote(endpoint) => endpoint
+    case ZoneTarget.Local            => abort(NodeError(t"--to <url> is required: no parent zone is configured"))
+
+  val keyFile = writerFile.let(clientPath(_)).or(settings.let(_.keyFile)).lest:
+    NodeError(t"--writer <key-file> is required: no node key is configured")
+
+  val node = localZone(Store.default(), configPathOf(config))
+
+  val record = Names.View(List(Names.Chain(node.zone, node.chain(name)))).resolve(version).let(_.record).lest:
+    NodeError(t"nothing is published as $reference in the local zone")
+
+  val head = node.fetch(record.manifestKey).lest(NodeError(t"the manifest of $reference was not found"))
+  val envelope = node.fetch(record.envelopeKey).lest(NodeError(t"the payload of $reference was not found"))
+
+  val (made, reassigned) =
+    Publishing.promote(node.store, endpoint, NodeKey.load(keyFile), record, head, envelope, intent)
+
+  Out.println(made.reference)
+  Out.println(t"record ${made.id}")
+  Out.println(t"manifest ${made.manifestKey.text}")
+
+  if reassigned then
+    Out.println:
+      t"lira: ${record.version} was taken at $endpoint, so the release was assigned ${made.version} "
+      + t"there; its payload is unchanged"
+
+  Exit.Ok
+
