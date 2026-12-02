@@ -70,10 +70,10 @@ def runTests(): Unit =
 
     case _ => ()
 
-  val suites = scala.List(Tests, NodeTests, FormatTests, TastyDisciplineTests,
+  val suites = List(Tests, NodeTests, FormatTests, TastyDisciplineTests,
       ClassfileDisciplineTests, ForeignDisciplineTests)
 
-  val status = suites.map(_.invoke(t"", handle)).max
+  val status = suites.map(_.invoke(t"", handle)).fold(0)(_ max _)
 
   out.println(t"${passes.get} passed, ${failures.get} failed".s)
   jl.System.exit(status)

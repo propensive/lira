@@ -41,6 +41,7 @@ import hieroglyph.*
 import rudiments.*
 import stratiform.*
 import turbulence.*
+import vacuous.*
 
 import Lira.Error.Reason
 
@@ -77,19 +78,18 @@ object AtomsBlob:
           tel
 
     val discipline =
-      document.childCompounds.stdlib.find(_.keyword == t"discipline")
-      . map: compound => atomTexts(compound)
-      . flatMap(_.headOption)
-      . getOrElse(abort(badBlob(t"the discipline identifier is missing")))
+      document.childCompounds.to[List].seek(_.keyword == t"discipline")
+      . let: compound => atomTexts(compound).head
+      . or(abort(badBlob(t"the discipline identifier is missing")))
 
-    val rows = document.childCompounds.stdlib.filter(_.keyword == t"atom").toVector
+    val rows = document.childCompounds.to[List].filter(_.keyword == t"atom")
 
-    val atoms = rows.map: compound =>
-      val atoms0 = atomTexts(compound)
+    val atoms: List[Atom] = rows.map: compound =>
+      val (className, hashText, key) = atomTexts(compound) match
+        case List(className, hashText, key) => (className, hashText, key)
+        case _ => abort(badBlob(t"an atom row does not have exactly three atoms"))
 
-      if atoms0.length != 3 then abort(badBlob(t"an atom row does not have exactly three atoms"))
-
-      val atomClass = Atom.Class.parse(atoms0(0)) match
+      val atomClass = Atom.Class.parse(className) match
         case atomClass: Atom.Class => atomClass
         case _                    => abort(badBlob(t"an atom class is malformed"))
 
@@ -99,33 +99,32 @@ object AtomsBlob:
         mitigate:
           case Base256.Error(_) => badBlob(t"an atom hash is malformed")
 
-        . protect(Base256.decodeStrict(atoms0(1)))
+        . protect(Base256.decodeStrict(hashText))
 
-      Atom(atoms0(2), atomClass, hash)
+      Atom(key, atomClass, hash)
 
-    var index = 1
+    var previous: Optional[Atom] = Unset
 
-    while index < atoms.length do
-      if Blob.compare(atoms(index - 1).valueHash, atoms(index).valueHash) > 0
-      then abort(badBlob(t"rows are not in ascending value-hash order"))
+    atoms.each: atom =>
+      previous.let: last =>
+        if Blob.compare(last.valueHash, atom.valueHash) > 0
+        then abort(badBlob(t"rows are not in ascending value-hash order"))
 
-      index += 1
+      previous = atom
 
     import errorDiagnostics.emptyDiagnostics
 
     mitigate:
       case Discipline.Error(_, reason) => badBlob(t"the listing is inconsistent: $reason")
 
-    . protect(Atomization.of(discipline, atoms.to(List)))
+    . protect(Atomization.of(discipline, atoms))
 
   private def badBlob(detail: Text): Lira.Error =
     import errorDiagnostics.emptyDiagnostics
     Lira.Error(Reason.InvalidManifest(t"the atoms blob is invalid: $detail"))
 
-  private def atomTexts(compound: Tel.Compound): scala.collection.immutable.Vector[Text] =
-    compound.atoms.stdlib.collect:
+  private def atomTexts(compound: Tel.Compound): List[Text] =
+    compound.atoms.to[List].sweep:
       case Tel.Atom.Inline(text, _)  => text
       case Tel.Atom.Source(text)     => text
       case Tel.Atom.Literal(_, text) => text
-
-    . toVector

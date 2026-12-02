@@ -32,9 +32,6 @@
                                                                                                   */
 package lira
 
-import scala.collection.immutable.List as SList
-import scala.collection.immutable.Map as SMap
-import scala.collection.immutable.{::, Nil as SNil}
 import scala.jdk.CollectionConverters.*
 
 import anticipation.*
@@ -44,7 +41,14 @@ import gossamer.*
 import kotlin.metadata.*
 import kotlin.metadata.jvm.*
 import rudiments.*
+import symbolism.*
 import vacuous.*
+
+// The canonical encoding writes an explicit element count before every folded sequence, so
+// `List#size` is genuinely required here; the lists are declaration-sized.
+import denominative.dysasymptotics.linearSize
+import denominative.{nil, size}
+import rudiments.sortingAlgorithms.timsort
 
 // The atomization rules of `kotlin-metadata/1` (`kotlin.md`): the Kotlin declaration surface
 // carried by the `@Metadata` annotation, read through the same published metadata library the
@@ -94,10 +98,10 @@ object KotlinMetadataAtomizer:
       case classifier: KmClassifier.Class =>
         val name = classifier.getName.nn.replace("/", ".").nn
 
-        val arguments = tpe.getArguments.nn.asScala.to(SList).map: projection =>
-          Optional(projection.getType).let { inner => render(inner).s }.or("*")
+        val arguments: List[Text] = tpe.getArguments.nn.asScala.to(List).map: projection =>
+          Optional(projection.getType).let { inner => render(inner) }.or(t"*")
 
-        if arguments.isEmpty then name else s"$name<${arguments.mkString(",")}>"
+        if arguments.nil then name else s"$name<${arguments.join(t",")}>"
 
       case classifier: KmClassifier.TypeAlias =>
         classifier.getName.nn.replace("/", ".").nn
@@ -108,10 +112,10 @@ object KotlinMetadataAtomizer:
     if Attributes.isNullable(tpe) then Text(s"$base?") else Text(base)
 
   private def parameterTypes(function: KmFunction): Text =
-    val types = function.getValueParameters.nn.asScala.to(SList).map: parameter =>
-      render(parameter.getType.nn).s
+    val types: List[Text] = function.getValueParameters.nn.asScala.to(List).map: parameter =>
+      render(parameter.getType.nn)
 
-    Text(types.mkString(","))
+    types.join(t",")
 
   // --- member atoms ---------------------------------------------------------------------------
 
@@ -137,8 +141,8 @@ object KotlinMetadataAtomizer:
       Optional(function.getReceiverParameterType)
       . lay(tag(out, '0')) { receiver => tag(out, '1'); utf8(out, render(receiver)) }
 
-      val parameters = function.getValueParameters.nn.asScala.to(SList)
-      uvarint(out, parameters.length.toLong)
+      val parameters = function.getValueParameters.nn.asScala.to(List)
+      uvarint(out, parameters.size.toLong)
 
       // Parameter names are named-argument surface, and a default's *existence* is call
       // surface; both fold (`kotlin.md` §6).
@@ -165,16 +169,16 @@ object KotlinMetadataAtomizer:
       utf8(out, render(property.getReturnType.nn)))
 
   private def constructorAtom(owner: Text, constructor: KmConstructor): Atom =
-    val types = constructor.getValueParameters.nn.asScala.to(SList).map: parameter =>
-      render(parameter.getType.nn).s
+    val types: List[Text] = constructor.getValueParameters.nn.asScala.to(List).map: parameter =>
+      render(parameter.getType.nn)
 
-    Atom(t"$owner#constructor(${Text(types.mkString(","))})", Atom.Class.Rigid, hash: out =>
+    Atom(t"$owner#constructor(${types.join(t",")})", Atom.Class.Rigid, hash: out =>
       tag(out, 'c')
       utf8(out, owner)
       uvarint(out, Attributes.getVisibility(constructor).ordinal.toLong)
 
-      val parameters = constructor.getValueParameters.nn.asScala.to(SList)
-      uvarint(out, parameters.length.toLong)
+      val parameters = constructor.getValueParameters.nn.asScala.to(List)
+      uvarint(out, parameters.size.toLong)
 
       parameters.foreach: parameter =>
         utf8(out, parameter.getName.nn.tt)
@@ -196,7 +200,7 @@ object KotlinMetadataAtomizer:
   private def presented
     ( kmClass: KmClass,
       resolve: Text => Optional[KmClass] )
-  :   (SList[KmFunction], SList[KmProperty]) =
+  :   (List[KmFunction], List[KmProperty]) =
 
     val seenFunctions = scala.collection.mutable.LinkedHashSet[String]()
     val seenProperties = scala.collection.mutable.LinkedHashSet[String]()
@@ -224,14 +228,14 @@ object KotlinMetadataAtomizer:
             case _ => ()
 
     walk(kmClass)
-    (functions.to(SList), properties.to(SList))
+    (functions.to(List), properties.to(List))
 
   // --- class atoms ----------------------------------------------------------------------------
 
   private def classAtoms
     ( kmClass: KmClass,
       resolve: Text => Optional[KmClass] )
-  :   SList[Atom] =
+  :   List[Atom] =
 
     val owner = kmClass.getName.nn.replace("/", ".").nn.tt
     val atoms = scala.collection.mutable.ListBuffer[Atom]()
@@ -248,24 +252,28 @@ object KotlinMetadataAtomizer:
 
     // Iff the class is open to subclassing, the sorted key list of its abstract members folds
     // into its own atom — the rule of `tasty.md` §8 rule 5, transposed (`kotlin.md` §6).
-    val abstracts =
-      if modality == Modality.FINAL then SList() else
-        functions.filter { function => Attributes.getModality(function) == Modality.ABSTRACT }
-        . map { function => functionKey(owner, function).s }
-        . ++ (properties
-            .filter { property => Attributes.getModality(property) == Modality.ABSTRACT }
-            .map { property => s"$owner.${property.getName}" })
-        . sorted
+    val abstracts: List[Text] =
+      if modality == Modality.FINAL then Nil else
+        val functionKeys: List[Text] =
+          functions.filter { function => Attributes.getModality(function) == Modality.ABSTRACT }
+          . map { function => functionKey(owner, function) }
+
+        val propertyKeys: List[Text] =
+          properties
+          . filter { property => Attributes.getModality(property) == Modality.ABSTRACT }
+          . map { property => Text(s"$owner.${property.getName}") }
+
+        (functionKeys + propertyKeys).order(_.s)
 
     // A data class's constructor parameters fold into the class atom: `copy`'s signature
     // changes when any is added, so the addition is correctly major.
-    val dataParameters =
-      if !Attributes.isData(kmClass) then SList() else
-        kmClass.getConstructors.nn.asScala.to(SList)
+    val dataParameters: List[Text] =
+      if !Attributes.isData(kmClass) then Nil else
+        kmClass.getConstructors.nn.asScala.to(List)
         . filter { constructor => !Attributes.isSecondary(constructor) }
         . flatMap: constructor =>
-            constructor.getValueParameters.nn.asScala.to(SList).map: parameter =>
-              s"${parameter.getName}:${render(parameter.getType.nn)}"
+            constructor.getValueParameters.nn.asScala.to(List).map: parameter =>
+              Text(s"${parameter.getName}:${render(parameter.getType.nn)}")
 
     atoms += Atom(owner, Atom.Class.Rigid, hash: out =>
       tag(out, 'K')
@@ -276,40 +284,40 @@ object KotlinMetadataAtomizer:
       flag(out, Attributes.isData(kmClass))
       flag(out, Attributes.isValue(kmClass))
 
-      val typeParameters = kmClass.getTypeParameters.nn.asScala.to(SList)
-      uvarint(out, typeParameters.length.toLong)
+      val typeParameters = kmClass.getTypeParameters.nn.asScala.to(List)
+      uvarint(out, typeParameters.size.toLong)
 
       typeParameters.foreach: parameter =>
         uvarint(out, parameter.getVariance.nn.ordinal.toLong)
-        val bounds = parameter.getUpperBounds.nn.asScala.to(SList).map(render(_).s)
-        utf8(out, Text(bounds.mkString(",")))
+        val bounds: List[Text] = parameter.getUpperBounds.nn.asScala.to(List).map(render(_))
+        utf8(out, bounds.join(t","))
 
       // Supertypes keep declaration order (linearization is semantic); sealed subclasses and
       // abstract-member keys sort; enum entries keep declaration order (ordinals are surface).
-      val supertypes = kmClass.getSupertypes.nn.asScala.to(SList).map(render(_).s)
-      uvarint(out, supertypes.length.toLong)
-      supertypes.foreach { supertype => utf8(out, Text(supertype)) }
+      val supertypes: List[Text] = kmClass.getSupertypes.nn.asScala.to(List).map(render(_))
+      uvarint(out, supertypes.size.toLong)
+      supertypes.foreach { supertype => utf8(out, supertype) }
 
-      val sealedList = kmClass.getSealedSubclasses.nn.asScala.to(SList)
-        . map(_.toString.replace("/", ".").nn)
-        . sorted
+      val sealedList: List[Text] = kmClass.getSealedSubclasses.nn.asScala.to(List)
+        . map { subclass => Text(subclass.toString.replace("/", ".").nn) }
+        . order(_.s)
 
-      uvarint(out, sealedList.length.toLong)
-      sealedList.foreach { subclass => utf8(out, Text(subclass)) }
+      uvarint(out, sealedList.size.toLong)
+      sealedList.foreach { subclass => utf8(out, subclass) }
 
-      val entries = kmClass.getEnumEntries.nn.asScala.to(SList)
-      uvarint(out, entries.length.toLong)
+      val entries = kmClass.getEnumEntries.nn.asScala.to(List)
+      uvarint(out, entries.size.toLong)
       entries.foreach { entry => utf8(out, Text(entry.toString)) }
 
-      uvarint(out, abstracts.length.toLong)
-      abstracts.foreach { key => utf8(out, Text(key)) }
+      uvarint(out, abstracts.size.toLong)
+      abstracts.foreach { key => utf8(out, key) }
 
-      uvarint(out, dataParameters.length.toLong)
-      dataParameters.foreach { parameter => utf8(out, Text(parameter)) })
+      uvarint(out, dataParameters.size.toLong)
+      dataParameters.foreach { parameter => utf8(out, parameter) })
 
-    atoms.to(SList)
+    atoms.to(List)
 
-  private def packageAtoms(owner: Text, kmPackage: KmPackage): SList[Atom] =
+  private def packageAtoms(owner: Text, kmPackage: KmPackage): List[Atom] =
     val atoms = scala.collection.mutable.ListBuffer[Atom]()
 
     kmPackage.getFunctions.nn.asScala.foreach: function =>
@@ -324,7 +332,7 @@ object KotlinMetadataAtomizer:
       if visible(Attributes.getVisibility(alias))
       then atoms += aliasAtom(owner, alias)
 
-    atoms.to(SList)
+    atoms.to(List)
 
   // --- entry point ----------------------------------------------------------------------------
 
@@ -334,20 +342,22 @@ object KotlinMetadataAtomizer:
   :   List[Atom] raises Discipline.Error =
 
     // This is the JVM class-loading boundary: the lookup map is read from inside a
-    // `java.net.URLClassLoader` subclass and the URLs become a `java.net.URL[]`, so both are
-    // built in stdlib shapes here.
-    val own: SMap[String, Data] = content.stdlib.map { (name, data) => (name.s, data) }.toMap
+    // `java.net.URLClassLoader` subclass, and the URLs become a `java.net.URL[]`.
+    val own: Map[Text, Data] = content.to[Map]
 
-    val urls = classpath.stdlib.map { entry => java.io.File(entry.s).toURI.nn.toURL.nn }
+    def urls(): scala.Array[java.net.URL | Null] =
+      val array = new scala.Array[java.net.URL | Null](classpath.size)
+
+      classpath.indexed.each: (entry, index) =>
+        array(index.n0) = java.io.File(entry.s).toURI.nn.toURL.nn
+
+      array
 
     val loader: ClassLoader =
-      new java.net.URLClassLoader(urls.toArray, getClass.getClassLoader):
+      new java.net.URLClassLoader(urls(), getClass.getClassLoader):
         override def findClass(name: String | Null): Class[?] =
-          own.get(name.nn) match
-            case scala.Some(bytes) =>
-              defineClass(name, Array.unsafeJvm(bytes), 0, bytes.length).nn
-
-            case _ => super.findClass(name).nn
+          own.at(name.nn.tt).lay(super.findClass(name).nn): bytes =>
+            defineClass(name, Array.unsafeJvm(bytes), 0, bytes.length).nn
 
     def load(binary: String): Optional[Class[?]] =
       try Class.forName(binary, false, loader).nn catch case _: Throwable => Unset
@@ -358,17 +368,13 @@ object KotlinMetadataAtomizer:
 
       def attempt(candidate: String): Optional[Class[?]] = load(candidate)
 
-      def variants(name: String): SList[String] =
-        val indices = name.indices.filter(name.charAt(_) == '.').reverse.to(SList)
+      def variants(name: String): List[String] =
+        val indices: List[Int] = name.indices.to(List).filter(name.charAt(_) == '.').reverse
         name :: indices.map { index => name.updated(index, '$') }
 
-      def search(candidates: SList[String]): Optional[Class[?]] = candidates match
-        case SNil => Unset
-
-        case candidate :: rest =>
-          attempt(candidate) match
-            case cls: Class[?] => cls
-            case _             => search(rest)
+      def search(candidates: List[String]): Optional[Class[?]] =
+        candidates.head.let: candidate =>
+          attempt(candidate).or(search(candidates.skip(1)))
 
       search(variants(dotted))
 
@@ -396,17 +402,17 @@ object KotlinMetadataAtomizer:
 
           metadata match
             case metadata: KotlinClassMetadata.Class =>
-              atoms ++= classAtoms(metadata.getKmClass.nn, kmClassOf(_))
+              classAtoms(metadata.getKmClass.nn, kmClassOf(_)).each(atoms += _)
 
             case metadata: KotlinClassMetadata.FileFacade =>
-              atoms ++= packageAtoms(binary, metadata.getKmPackage.nn)
+              packageAtoms(binary, metadata.getKmPackage.nn).each(atoms += _)
 
             case metadata: KotlinClassMetadata.MultiFileClassPart =>
               val facade = metadata.getFacadeClassName.nn.replace("/", ".").nn.tt
-              atoms ++= packageAtoms(facade, metadata.getKmPackage.nn)
+              packageAtoms(facade, metadata.getKmPackage.nn).each(atoms += _)
 
             // The multi-file facade's parts carry its content, and a synthetic class carries
             // none: claimed, but contributing no atoms.
             case _ => ()
 
-    atoms.toList.to(List)
+    atoms.to(List)

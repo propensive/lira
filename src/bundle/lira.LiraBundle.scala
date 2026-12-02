@@ -38,7 +38,9 @@ import scala.jdk.CollectionConverters.IteratorHasAsScala
 
 import ambience.systems.javaBaseSystem
 import anticipation.*
-import murmuration.exists
+import murmuration.{exists, filter, map}
+import rudiments.order
+import rudiments.sortingAlgorithms.timsort
 import contingency.*
 import gossamer.*
 import anthology.*
@@ -75,13 +77,14 @@ object LiraBundle:
     def wanted(path: jnf.Path): Boolean =
       suffixes.exists: suffix => path.toString.endsWith(suffix.s)
 
-    val content = jnf.Files.walk(root).nn.iterator.nn.asScala.to(scala.List)
-      . filter(wanted)
-      . map: path =>
-          val relative = Text(root.relativize(path).nn.toString)
-          val data = Array.unsafeFrozen(jnf.Files.readAllBytes(path).nn)
-          (TreePath(relative), data)
+    // The walk is a JDK stream; its paths cross to a native `List` here, at the boundary.
+    val paths: List[jnf.Path] = jnf.Files.walk(root).nn.iterator.nn.asScala.to(List)
 
-      . sortBy(_(0).text.s)
+    val files: List[(TreePath, Data)] = paths.filter(wanted).map: path =>
+      val relative = Text(root.relativize(path).nn.toString)
+      val data = Array.unsafeFrozen(jnf.Files.readAllBytes(path).nn)
+      (TreePath(relative), data)
 
-    LiraAssembler.SectionInput(universe, content.to(List))
+    val content: List[(TreePath, Data)] = files.order(_(0).text.s)
+
+    LiraAssembler.SectionInput(universe, content)

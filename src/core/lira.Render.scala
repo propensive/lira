@@ -35,6 +35,8 @@ package lira
 import soundness.*
 
 import columnAttenuation.ignoreAttenuation
+import dysasymptotics.linearSize
+import sortingAlgorithms.timsort
 import textMetrics.uniformMetric
 import hyphenations.englishHyphenation
 import treeStyles.roundedTreeStyle
@@ -57,14 +59,14 @@ private def tableWidth(using stdio: Stdio): Int =
 private val plainStyle: Table.Style =
   Table.Style(1, Unset, Unset, Unset, BoxLine.Blank, BoxLine.Blank, LineCharset.Default)
 
-private def facts(rows: scala.List[(Text, Text)])(using Stdio): Unit =
+private def facts(rows: List[(Text, Text)])(using Stdio): Unit =
   // `Tabulation`'s titles are a list of rows, so an empty one is headless; `Scaffold.tabulate`
   // always supplies exactly one, hence the re-wrap.
   given Table.Style = plainStyle
 
-  if !rows.isEmpty then
+  if !rows.nil then
     val scaffold = Scaffold[(Text, Text), Text](Column(t"")(_(0)), Column(t"")(_(1)))
-    val table = scaffold.tabulate(List.from(rows))
+    val table = scaffold.tabulate(rows)
 
     val headless = new Tabulation[Text]:
       type Row = (Text, Text)
@@ -74,7 +76,7 @@ private def facts(rows: scala.List[(Text, Text)])(using Stdio): Unit =
       val dataLength: Int = table.dataLength
 
     // The empty title section still renders one blank row; it heads nothing, so drop it.
-    headless.grid(tableWidth).render.stdlib.filter(_.trim.length > 0).each(Out.println(_))
+    headless.grid(tableWidth).render.filter(_.trim.length > 0).each(Out.println(_))
 
 // An atom listing as a tree whose glyphs live in the first column of a table, so the shape of the
 // API and the per-atom facts — class, value hash, what changed — are read together. Dendrology
@@ -97,24 +99,24 @@ private def treeRows[entry]
       detail:    entry => Text,
       marker:    entry => Text )
     ( split: Text => Optional[Decomposition] )
-:   scala.List[TreeRow] =
+:   List[TreeRow] =
 
-  val grouped = entries.stdlib.groupBy { entry => split(key(entry)).let(_.owner).or(t"") }
-  val owners: scala.List[Text] = grouped.keySet.toList.filter(_ != t"").sortBy(_.s)
-  val loose: scala.List[entry] = grouped.get(t"").getOrElse(scala.Nil)
-  val ownerSet = owners.toSet
+  val grouped = entries.group { entry => split(key(entry)).let(_.owner).or(t"") }
+  val owners: List[Text] = grouped.keys.to[List].filter(_ != t"").order(_.s)
+  val loose: List[entry] = grouped.at(t"").or(List())
+  val ownerSet = owners.to[Set]
 
-  // Keyed first, then sorted on the keys: `sortBy` takes a pure function, which `key` is not.
-  def sorted(entries: scala.List[entry]): scala.List[entry] =
-    entries.map { entry => (key(entry).s, entry) }.sortBy(_(0)).map(_(1))
+  // Keyed first, then sorted on the keys: `order` takes a pure function, which `key` is not.
+  def sorted(entries: List[entry]): List[entry] =
+    entries.map { entry => (key(entry).s, entry) }.order(_(0)).map(_(1))
 
   def leaf(entry: entry, whole: Boolean): Node[entry] =
     val name: Text = if whole then key(entry) else split(key(entry)).lay(key(entry))(_.member)
     Node.Leaf(entry, t"${marker(entry)}$name")
 
-  val roots: scala.List[Node[entry]] =
+  val roots: List[Node[entry]] =
     owners.map(Node.Owner(_))
-      ++ sorted(loose.filter { entry => !ownerSet.contains(key(entry)) }).map(leaf(_, true))
+      + sorted(loose.filter { entry => !ownerSet.has(key(entry)) }).map(leaf(_, true))
 
   def children(node: Node[entry]): proscenium.List[Node[entry]] = node match
     case Node.Leaf(_, _) => proscenium.List()
@@ -124,8 +126,8 @@ private def treeRows[entry]
         val name: Text = t"${marker(entry)}${key(entry)}"
         Node.Leaf(entry, t"$name  (itself)")
 
-      val members = sorted(grouped.get(label).getOrElse(scala.Nil)).map(leaf(_, false))
-      proscenium.List.from(own ++ members)
+      val members = sorted(grouped.at(label).or(List())).map(leaf(_, false))
+      own + members
 
   val diagram = TreeDiagram.by[Node[entry]](children(_))(roots*)
 
@@ -136,7 +138,7 @@ private def treeRows[entry]
       case Node.Owner(_)       => TreeRow(name, t"", t"", t"")
       case Node.Leaf(entry, _) => TreeRow(name, atomClass(entry), detail(entry), t"")
 
-  chain.stdlib.toList
+  chain.to[List]
 
 private def nodeLabel[entry](node: Node[entry]): Text = node match
   case Node.Owner(label)   => label
@@ -144,13 +146,13 @@ private def nodeLabel[entry](node: Node[entry]): Text = node match
 
 // The listing itself. `detail` is whatever the command has to say about each atom beyond its
 // class — a value hash for `atoms`, an old-to-new hash pair for a replaced atom in `delta`.
-private def treeTable(rows: scala.List[TreeRow], detail: Text)(using Stdio): Unit =
+private def treeTable(rows: List[TreeRow], detail: Text)(using Stdio): Unit =
   import tableStyles.thinRoundedTableStyle
 
-  if !rows.isEmpty then
+  if !rows.nil then
     val scaffold = Scaffold[TreeRow, Text]
       ( Column(t"Atom")(_.name),
         Column(t"Class")(_.atomClass),
         Column(detail)(_.detail) )
 
-    scaffold.tabulate(List.from(rows)).grid(tableWidth).render.stdlib.each(Out.println(_))
+    scaffold.tabulate(rows).grid(tableWidth).render.each(Out.println(_))

@@ -96,38 +96,24 @@ object WebIdlAtomizer:
       case Foreign.Type.Union(members) =>
         tag(out, '|')
 
-        // The encoded members stay in a `stdlib` view: an opaque `List` of `scala.Vector[Int]`
-        // fails capture checking here, because the vector's `prefix1` array carries a root
-        // capability that cannot flow into the traversal evidence's empty capture set.
-        val encodings = members.stdlib.map: member =>
-          val collected = Array.collect[Byte](): buffer =>
+        val encodings: List[Data] = members.map: member =>
+          Array.collect[Byte](): buffer =>
             encode(buffer, member)
 
-          val bytes: scala.Array[Byte] = Array.unsafeJvm(collected)
-          scala.Vector.tabulate(bytes.length) { index => bytes(index) & 0xff }
+        uvarint(out, encodings.size.toLong)
 
-        uvarint(out, encodings.length.toLong)
+        // `Blob.compare` is the bytewise, unsigned order.
+        given Data is Comparable = (left, right) => Comparison(Blob.compare(left, right))
 
-        encodings.sortWith { (left, right) => compare(left, right) < 0 }.foreach: encoding =>
+        encodings.sort.each: encoding =>
           uvarint(out, encoding.length.toLong)
-          encoding.foreach { byte => out.append(byte.toByte) }
+          out.append(encoding)
 
       case Foreign.Type.Applied(constructor, arguments) =>
         tag(out, 'A')
         utf8(out, constructor)
         uvarint(out, arguments.size.toLong)
         arguments.each: argument => encode(out, argument)
-
-  private def compare(left: scala.Vector[Int], right: scala.Vector[Int]): Int =
-    val shared = left.length.min(right.length)
-    var index = 0
-    var result = 0
-
-    while result == 0 && index < shared do
-      result = left(index) - right(index)
-      index += 1
-
-    if result != 0 then result else left.length - right.length
 
   // Argument *names* are not folded — WebIDL calls are positional — while optionality,
   // variadicity and a default's existence decide which calls are legal, so all three are.
@@ -335,4 +321,4 @@ object WebIdlAtomizer:
 
       case Includes(_, _) => ()
 
-    atoms.toList.to(List)
+    atoms.to(List)

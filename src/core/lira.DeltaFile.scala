@@ -229,7 +229,7 @@ object DeltaFile:
   def produce(base: Blobstore, target: Blobstore, pairing: Map[Text, Int], window: Int)
   :   Produced =
 
-    val baseBlobs = base.blobs.to[Array].stdlib
+    val baseBlobs = base.blobs.to[Array]
     val count = baseBlobs.length
     var commands: List[Command] = List()
     var cursor = 0
@@ -252,12 +252,12 @@ object DeltaFile:
         skipping = 0
 
     target.blobs.each: blob =>
-      while cursor < count && Blob.compare(baseBlobs(cursor).hash, blob.hash) < 0 do
+      while cursor < count && Blob.compare(baseBlobs.readUnchecked(cursor).hash, blob.hash) < 0 do
         if keeping > 0 then flush()
         skipping += 1
         cursor += 1
 
-      if cursor < count && Blob.compare(baseBlobs(cursor).hash, blob.hash) == 0 then
+      if cursor < count && Blob.compare(baseBlobs.readUnchecked(cursor).hash, blob.hash) == 0 then
         if skipping > 0 then flush()
         keeping += 1
         cursor += 1
@@ -266,7 +266,7 @@ object DeltaFile:
 
         val update: Optional[Command] =
           pairing.at(Lira.Hash.text(blob.hash)).let: ordinal =>
-            val counterpart = baseBlobs(ordinal).data
+            val counterpart = baseBlobs.readUnchecked(ordinal).data
 
             if counterpart.length == 0 || blob.data.length == 0 then Unset else
               val continuation = Priming.continuation(counterpart, blob.data, window)
@@ -309,7 +309,7 @@ object DeltaFile:
   // checked against `budget` — the target manifest's signed `payload.length` — before any bytes
   // are decoded for it. The result is the target's blob stream, which the caller verifies as one.
   def apply(header: Header, base: Blobstore, body: Data, budget: Long): Data raises DeltaError =
-    val baseBlobs = base.blobs.to[Array].stdlib
+    val baseBlobs = base.blobs.to[Array]
     var chunks: List[Data] = List()
     var offset = 0
     var cursor = 0
@@ -352,7 +352,7 @@ object DeltaFile:
           val n = count()
           if cursor + n > baseBlobs.length then malformed(t"a keep overruns the base")
           var i = 0
-          while i < n do { emit(baseBlobs(cursor + i).data); i += 1 }
+          while i < n do { emit(baseBlobs.readUnchecked(cursor + i).data); i += 1 }
           cursor += n
 
         case 1L =>
@@ -383,7 +383,7 @@ object DeltaFile:
 
           val continuation = Store.slice(body, offset, offset + continuationLength.toInt)
           offset += continuationLength.toInt
-          val counterpart = baseBlobs(ordinal.toInt).data
+          val counterpart = baseBlobs.readUnchecked(ordinal.toInt).data
           val decoded = Priming.decode(counterpart, continuation, header.window, header.block, size)
           emit(decoded.lest(DeltaError(t"a continuation does not decode against its base record")))
 

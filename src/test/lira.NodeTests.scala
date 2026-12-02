@@ -38,6 +38,8 @@ import soundness.*
 import proscenium.{List, Nil}
 import alphabets.hexLowerCase
 import codepages.utf8Codepage
+import dysasymptotics.linearAccess
+import dysasymptotics.linearSize
 import errorDiagnostics.stackTracesDiagnostics
 import filesystemBackends.javaBaseFilesystem
 import filesystemOptions.createParents
@@ -84,13 +86,13 @@ object NodeTests extends Suite(m"LIRA node tests"):
     def node_=(node: ZoneNode): Unit = nodeRef.set(node)
 
     def config
-      ( seeds:     scala.List[Text],
-        operators: scala.List[Data],
-        writers:   scala.List[Data],
+      ( seeds:     List[Text],
+        operators: List[Data],
+        writers:   List[Data],
         parent:    Optional[(Text, Text)] )
     :   NodeConfig =
 
-      NodeConfig(t"127.0.0.1", port, scala.List(url), store.root / "node.key", seeds, operators,
+      NodeConfig(t"127.0.0.1", port, List(url), store.root / "node.key", seeds, operators,
           writers, parent, 2000L, 3600000L, 3600000L, 268435456L, store.root / "admission.tel")
 
     def start()(using Monitor): Unit =
@@ -106,11 +108,12 @@ object NodeTests extends Suite(m"LIRA node tests"):
     val writer = NodeKey.generate()
     val stranger = NodeKey.generate()
 
-    val members = scala.List.fill(3)(new Member(tempStore(), NodeKey.generate(), freePort()))
-    val a = members(0)
-    val b = members(1)
-    val c = members(2)
-    val now = java.lang.System.currentTimeMillis
+    def member(): Member = new Member(tempStore(), NodeKey.generate(), freePort())
+    val a = member()
+    val b = member()
+    val c = member()
+    val members = List(a, b, c)
+    val now = soundness.now().long
 
     import Admission.Kind.{Admit, Retire}
 
@@ -120,12 +123,46 @@ object NodeTests extends Suite(m"LIRA node tests"):
     // The genesis record admits A and names the zone; B and C are admitted into it.
     val genesis = admit(a, now, operator, Unset)
     val zone = genesis.id
-    val admitted = Admission.Set(scala.List(genesis, admit(b, now + 1, operator, zone), admit(c, now + 2, operator, zone)))
-    val all = scala.collection.immutable.Set(a.key.fingerprint, b.key.fingerprint, c.key.fingerprint)
+    val admitted = Admission.Set(List(genesis, admit(b, now + 1, operator, zone), admit(c, now + 2, operator, zone)))
+    val all = Set(a.key.fingerprint, b.key.fingerprint, c.key.fingerprint)
+
+    suite(m"Configuration (design/node.md §8)"):
+      val dir = tempStore().root
+      NodeKey.savePublic(dir / "alice.pub", operator.publicKey)
+
+      val text =
+        t"lira-node 1\n# a comment\nlisten 127.0.0.1 7999\nadvertise http://a.example:7999\n" +
+        t"seed http://b.example:7471\noperator alice.pub\n" +
+        t"parent  http://up.example:7471\t${t"ab"*32}\n" +
+        t"put-timeout 3s\ngossip-interval 250ms\nsync-interval 9000\nmax-object 1024\n"
+
+      Lines.write(dir / "node.tel", Lines.bytes(text))
+      val config = NodeConfig.read(dir / "node.tel")
+
+      test(m"The listener, endpoints and parent are read"):
+        (config.listen, config.port, config.advertise, config.seeds, config.parent)
+
+      . assert:
+          _ == (t"127.0.0.1", 7999, List(t"http://a.example:7999"),
+              List(t"http://b.example:7471"), (t"http://up.example:7471", t"ab"*32))
+
+      test(m"Durations are read in seconds, milliseconds or bare milliseconds"):
+        (config.putTimeout, config.gossipInterval, config.syncInterval, config.maxObject)
+      . assert(_ == (3000L, 250L, 9000L, 1024L))
+
+      test(m"Key files resolve beside the configuration"):
+        (config.operators.map(NodeKey.fingerprint), config.keyFile.encode)
+      . assert(_ == (List(operator.fingerprint), (dir / "node.key").encode))
+
+      test(m"An unknown setting is refused"):
+        Lines.write(dir / "bad.tel", Lines.bytes(t"lira-node 1\nlisten 127.0.0.1\nfrobnicate yes\n"))
+        safely(NodeConfig.read(dir / "bad.tel")).absent
+
+      . assert(identity)
 
     suite(m"Admission (design/node.md §4)"):
       def withRecord(record: Admission.Record): Admission.Set =
-        admitted.merge(Admission.Set(scala.List(record))).verified(scala.List(operator.publicKey))
+        admitted.merge(Admission.Set(List(record))).verified(List(operator.publicKey))
 
       test(m"A record renders and parses back to itself"):
         Admission.Record.parse(genesis.render).let(parsed => (parsed.id, parsed.node, parsed.kind))
@@ -133,28 +170,28 @@ object NodeTests extends Suite(m"LIRA node tests"):
       . assert(_ == (genesis.id, a.key.fingerprint, Admit))
 
       test(m"The zone is the genesis record's id and the members are the admitted nodes"):
-        (admitted.zone, admitted.members.keys.toSet, admitted.quorum)
+        (admitted.zone, admitted.members.keys, admitted.quorum)
       . assert(_ == (zone, all, 2))
 
       test(m"Verification keeps records by configured operators only"):
         val forged = Admission.Record.make
           (Admit, stranger.fingerprint, stranger.publicKey, now + 3, stranger, zone)
 
-        withRecord(forged).members.keys.toSet
+        withRecord(forged).members.keys
 
       . assert(_ == all)
 
       test(m"A later retire wins over an earlier admit"):
         val retire = Admission.Record.make(Retire, c.key.fingerprint, Unset, now + 10, operator, zone)
-        withRecord(retire).members.keys.toSet
+        withRecord(retire).members.keys
 
-      . assert(_ == all - c.key.fingerprint)
+      . assert(_ == Set(a.key.fingerprint, b.key.fingerprint))
 
       test(m"Records of another zone are dropped"):
         val other = Admission.Record.make
           (Admit, stranger.fingerprint, stranger.publicKey, now + 4, operator, t"ff"*32)
 
-        withRecord(other).members.contains(stranger.fingerprint)
+        withRecord(other).members.defines(stranger.fingerprint)
 
       . assert(!_)
 
@@ -171,8 +208,8 @@ object NodeTests extends Suite(m"LIRA node tests"):
     supervise:
       val seeds = members.map(_.url)
 
-      val operators = scala.List(operator.publicKey)
-      val writers = scala.List(writer.publicKey)
+      val operators = List(operator.publicKey)
+      val writers = List(writer.publicKey)
 
       members.each: member =>
         val config = member.config(seeds, operators, writers, Unset)
@@ -183,20 +220,20 @@ object NodeTests extends Suite(m"LIRA node tests"):
       members.each: member =>
         members.each { other => if other != member then member.node.gossipWith(other.url) }
 
-      def putTo(member: Member, key: ObjectKey, data: Data, headers: scala.List[Http.Header])
+      def putTo(member: Member, key: ObjectKey, data: Data, headers: List[Http.Header])
       :   Optional[PeerClient.Reply] =
 
         PeerClient.put(t"${member.url}${ZoneNode.objectPath(key)}", headers, data)
 
       def status(reply: Optional[PeerClient.Reply]): Int = reply.let(_.status).or(0)
-      def signed(key: ObjectKey): scala.List[Http.Header] = PeerClient.writerHeaders(writer, key)
+      def signed(key: ObjectKey): List[Http.Header] = PeerClient.writerHeaders(writer, key)
 
       def headOn(member: Member, key: ObjectKey): Int =
         PeerClient.head(t"${member.url}${ZoneNode.objectPath(key)}").let(_.status).or(0)
 
       suite(m"Gossip (design/node.md §6)"):
         test(m"Every node knows every other member's endpoint"):
-          members.forall(_.node.memberEndpoints.length == 2)
+          members.all(_.node.memberEndpoints.size == 2)
         . assert(identity)
 
         test(m"A node reports its identity and zone"):
@@ -217,7 +254,7 @@ object NodeTests extends Suite(m"LIRA node tests"):
         val (key1, data1) = blob(t"first object")
 
         test(m"A put without writer headers is unauthorized"):
-          status(putTo(a, key1, data1, scala.List()))
+          status(putTo(a, key1, data1, List()))
         . assert(_ == 401)
 
         test(m"A put by a stranger is forbidden"):
@@ -251,8 +288,8 @@ object NodeTests extends Suite(m"LIRA node tests"):
 
         test(m"Replication by a stranger is forbidden"):
           val (key, data) = blob(t"smuggled")
-          val path = ZoneNode.objectPath(key).s.replace("/objects/", "/replicate/").nn.tt
-          val headers = PeerClient.peerHeaders(stranger, t"PUT", path, data) ++ signed(key)
+          val path = ZoneNode.objectPath(key).sub(t"/objects/", t"/replicate/")
+          val headers = PeerClient.peerHeaders(stranger, t"PUT", path, data) + signed(key)
           status(PeerClient.put(t"${a.url}$path", headers, data))
 
         . assert(_ == 403)
@@ -284,10 +321,10 @@ object NodeTests extends Suite(m"LIRA node tests"):
 
       suite(m"Anti-entropy (design/node.md §6)"):
         test(m"Objects published on one node reach another by pull"):
-          val fresh = scala.List.tabulate(30) { n => blob(t"bulk $n") }
-          fresh.foreach { (key, data) => b.node.publish(key, data) }
+          val fresh = List.tabulate(30) { n => blob(t"bulk $n") }
+          fresh.each { (key, data) => b.node.publish(key, data) }
           val fetched = a.node.pull(b.url)
-          val held = fresh.forall { (key, _) => a.node.store.hasObject(key) }
+          val held = fresh.all { (key, _) => a.node.store.hasObject(key) }
           (fetched, held, a.node.trie.rootHex == b.node.trie.rootHex)
 
         . assert(_ == (30, true, true))
@@ -326,12 +363,28 @@ object NodeTests extends Suite(m"LIRA node tests"):
 
         . assert(identity)
 
+      suite(m"Peers that do not answer"):
+        test(m"A peer that accepts a connection and says nothing is given up on"):
+          // Bound and never accepted: the connection is made in the backlog, and nothing replies.
+          val silent = java.net.ServerSocket(0)
+          val started = soundness.now().long
+          val reply = PeerClient.get(t"http://127.0.0.1:${silent.getLocalPort}/lira/v1/node")
+          val elapsed = soundness.now().long - started
+          silent.close()
+          (reply.absent, elapsed >= PeerClient.timeout - 1000, elapsed < 2*PeerClient.timeout)
+
+        . assert(_ == (true, true, true))
+
+        test(m"A peer that refuses the connection is no answer"):
+          PeerClient.get(t"http://127.0.0.1:${freePort()}/lira/v1/node").absent
+        . assert(identity)
+
       suite(m"Delegation to a parent zone (design/node.md §7)"):
         val child = new Member(tempStore(), NodeKey.generate(), freePort())
         val childOperator = NodeKey.generate()
         val childGenesis = admit(child, now, childOperator, Unset)
-        val config = child.config(scala.List(), scala.List(childOperator.publicKey), writers, (a.url, zone))
-        child.node = ZoneNode(child.store, child.key, config, Admission.Set(scala.List(childGenesis)))
+        val config = child.config(List(), List(childOperator.publicKey), writers, (a.url, zone))
+        child.node = ZoneNode(child.store, child.key, config, Admission.Set(List(childGenesis)))
         child.start()
 
         val (key1, _) = blob(t"first object")

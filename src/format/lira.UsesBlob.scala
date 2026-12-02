@@ -41,6 +41,7 @@ import hieroglyph.*
 import rudiments.*
 import stratiform.*
 import turbulence.*
+import vacuous.*
 
 import Lira.Error.Reason
 import rudiments.sortingAlgorithms.timsort
@@ -90,32 +91,32 @@ object UsesBlob:
           tel.validate(using Lira.Schemas.uses, Lira.Validators.registry)
           tel
 
-    def texts(compound: Tel.Compound): scala.collection.immutable.Vector[Text] =
-      compound.atoms.stdlib.collect:
+    def texts(compound: Tel.Compound): List[Text] =
+      compound.atoms.to[List].sweep:
         case Tel.Atom.Inline(text, _)  => text
         case Tel.Atom.Source(text)     => text
         case Tel.Atom.Literal(_, text) => text
 
-      . toVector
+    val compounds: List[Tel.Compound] = document.childCompounds.to[List]
 
     val module =
-      document.childCompounds.stdlib.find(_.keyword == t"module")
-      . map(texts(_)).flatMap(_.headOption)
-      . getOrElse(abort(bad(t"the module name is missing")))
+      compounds.seek(_.keyword == t"module")
+      . let: compound => texts(compound).head
+      . or(abort(bad(t"the module name is missing")))
 
-    val atoms = document.childCompounds.stdlib.filter(_.keyword == t"atom").toVector.map:
-      compound =>
-        val row = texts(compound)
-        if row.length != 1 then abort(bad(t"an atom row does not have exactly one atom"))
+    val atoms: List[Data] = compounds.filter(_.keyword == t"atom").map: compound =>
+      val text = texts(compound) match
+        case List(text) => text
+        case _          => abort(bad(t"an atom row does not have exactly one atom"))
 
-        import errorDiagnostics.emptyDiagnostics
+      import errorDiagnostics.emptyDiagnostics
 
-        mitigate:
-          case _: Base256.Error => bad(t"an atom hash is malformed")
+      mitigate:
+        case _: Base256.Error => bad(t"an atom hash is malformed")
 
-        . protect(Base256.decodeStrict(row(0)))
+      . protect(Base256.decodeStrict(text))
 
-    (module, atoms.to(List))
+    (module, atoms)
 
   // Transitive closure of a direct-use set over the reference lists of replaceable atoms.
   // `Own` references resolve within the atom's own module; `Foreign` references resolve into
@@ -140,18 +141,15 @@ object UsesBlob:
       if !used.contains(text) then
         used(text) = hash
 
-        byHash.get(text) match
-          case scala.Some((module, atom)) =>
-            atom.references.each: reference =>
-              reference match
-                case Atom.Reference.Own(key) =>
-                  byKey.get((module, key)).foreach: target => queue.append(target.valueHash)
+        byHash.get(text).optional.let: (module, atom) =>
+          atom.references.each: reference =>
+            reference match
+              case Atom.Reference.Own(key) =>
+                byKey.get((module, key)).optional.let: target => queue.append(target.valueHash)
 
-                case Atom.Reference.Foreign(key) =>
-                  dependencies.each: other =>
-                    byKey.get((other(0), key)).foreach: t => queue.append(t.valueHash)
-
-          case scala.None => ()
+              case Atom.Reference.Foreign(key) =>
+                dependencies.each: other =>
+                  byKey.get((other(0), key)).optional.let: t => queue.append(t.valueHash)
 
     used.values.to(List)
 

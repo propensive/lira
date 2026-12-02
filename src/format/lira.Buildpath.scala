@@ -324,7 +324,7 @@ case class Buildpath(releases: List[Lira.Manifest]):
 
       manifest.section.filter: section =>
         section.realm == served
-        && section.integration.option == assignment(manifest.module).option
+        && section.integration == assignment(manifest.module)
 
   // The host-contract modules the selected sections' `requires` records name — the modules rule
   // 7 needs contracts for, and what `HostPending` reports when validation runs without any.
@@ -345,8 +345,8 @@ case class Buildpath(releases: List[Lira.Manifest]):
     ( universe:   Text,
       assignment: Assignment,
       contracts:  List[Lira.Manifest],
-      atoms:      Text => Optional[scala.collection.immutable.Set[Text]] = { _ => Unset },
-      used:       Data => Optional[scala.collection.immutable.Set[Text]] = { _ => Unset } )
+      atoms:      Text => Optional[Set[Text]] = { _ => Unset },
+      used:       Data => Optional[Set[Text]] = { _ => Unset } )
   :   Unit raises Lira.Error =
 
     contracts.each: contract =>
@@ -367,7 +367,7 @@ case class Buildpath(releases: List[Lira.Manifest]):
 
         val bySpanning = requirement.uses.let: usesHash =>
           used(usesHash.bytes).let: usedSet =>
-            contracts.exists: contract => atoms(contract.module).let(usedSet.subsetOf(_)).or(false)
+            contracts.exists: contract => atoms(contract.module).let { set => usedSet.all(set.has(_)) }.or(false)
 
           . or(false)
 
@@ -400,8 +400,8 @@ case class Buildpath(releases: List[Lira.Manifest]):
       joins:     List[Text]         = List(),
       pins:      List[(Text, Text)] = List(),
       contracts: List[Lira.Manifest] = List(),
-      atoms:     Text => Optional[scala.collection.immutable.Set[Text]] = { _ => Unset },
-      used:      Data => Optional[scala.collection.immutable.Set[Text]] = { _ => Unset },
+      atoms:     Text => Optional[Set[Text]] = { _ => Unset },
+      used:      Data => Optional[Set[Text]] = { _ => Unset },
       profiles:  EcosystemProfile.Registry = EcosystemProfile.Registry(List()) )
   :   (Assignment, List[Lira.Advisory]) raises Lira.Error =
 
@@ -437,8 +437,8 @@ case class Buildpath(releases: List[Lira.Manifest]):
       joins:     List[Text]         = List(),
       pins:      List[(Text, Text)] = List(),
       contracts: List[Lira.Manifest] = List(),
-      atoms:     Text => Optional[scala.collection.immutable.Set[Text]] = { _ => Unset },
-      used:      Data => Optional[scala.collection.immutable.Set[Text]] = { _ => Unset },
+      atoms:     Text => Optional[Set[Text]] = { _ => Unset },
+      used:      Data => Optional[Set[Text]] = { _ => Unset },
       profiles:  EcosystemProfile.Registry = EcosystemProfile.Registry(List()) )
   :   List[Lira.Advisory] raises Lira.Error =
     resolved(universe, joins, pins, contracts, atoms, used, profiles)(1)

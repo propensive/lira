@@ -93,7 +93,7 @@ private def deltaCommand(coord: Text, from: Text, to: Text, out: Optional[Text])
           val path = resolve(out.or(t"$name-$from-$to.lira"))
           save(path, file)
 
-          facts(scala.List
+          facts(List
             ( (t"module", coord),
               (t"versions", t"$from -> $to"),
               (t"base", baseHash),

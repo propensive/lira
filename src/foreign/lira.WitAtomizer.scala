@@ -310,4 +310,4 @@ object WitAtomizer:
           uvarint(out, exports.size.toLong)
           exports.each { exported => utf8(out, exported) })
 
-    atoms.toList.to(List)
+    atoms.to(List)

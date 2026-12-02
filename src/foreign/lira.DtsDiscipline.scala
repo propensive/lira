@@ -93,4 +93,4 @@ object DtsDiscipline extends Discipline:
       declarations.filter(_.exported).each: declaration =>
         DtsAtomizer.atomize(declaration).each: atom => atoms += atom
 
-    Atomization.of(id, atoms.toList.to(List))
+    Atomization.of(id, atoms.to(List))

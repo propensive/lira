@@ -39,10 +39,12 @@ import soundness.*
 import backstops.silentBackstop
 import charsets.utf8Charset
 import classloaders.threadContextClassloader
+import dysasymptotics.linearSize
 import environments.daemonClientEnvironment
 import hyphenations.englishHyphenation
 import interpreters.posixInterpreter
 import logging.silentLogging
+import sortingAlgorithms.timsort
 import systems.javaBaseSystem
 import textSanitizers.strictSanitizer
 import threads.platformThreads
@@ -150,8 +152,8 @@ val From = Flag[Text]("from", false, Nil, "the URL of the node to fetch from (de
 val Writer = Flag[Text]("writer", false, Nil, "the writer key file that signs a publication (default: the node key)")
 
 // Every flag lira declares that takes a value, and takes exactly one.
-private val valueFlags: scala.List[Flag] =
-  scala.List(Budget, DeltaBlob, Output, Realm, Classpath, Only, Owner, Config, Operator, To,
+private val valueFlags: List[Flag] =
+  List(Budget, DeltaBlob, Output, Realm, Classpath, Only, Owner, Config, Operator, To,
       From, Writer)
 
 // The POSIX interpreter's own reading of the commandline. `arguments` is the raw list, flags and
@@ -168,9 +170,9 @@ private def positional(using cli: Cli, interpreter: Interpreter { type Topic = C
   val commandline = interpreter.interpret(cli.arguments)
 
   val surplus = valueFlags.flatMap: flag =>
-    interpreter.find(commandline, flag).stdlib.toList.drop(1)
+    interpreter.find(commandline, flag).skip(1)
 
-  List.from((commandline.positional.stdlib.toList ++ surplus).sortBy(_.position))
+  (commandline.positional + surplus).order(_.position)
 
 // A value-taking flag's operand. `flag()` is called for its side effect as much as its result: it
 // registers the flag with the `Cli`, which is what puts it in this subcommand's completions, and
@@ -187,7 +189,7 @@ private def flagText(flag: Flag of Text, label: Text)
     override def placeholder: Optional[Text] = label
 
     def interpret(arguments: List[Argument]): Optional[Text] =
-      arguments.stdlib.headOption.map(_()).getOrElse(Unset)
+      arguments.head.let(_())
 
   // In the pure section — which is where every flag is read, so that it registers in time to
   // appear in this subcommand's completions — `Flag#apply` yields a `Prospective` handle rather
@@ -195,7 +197,7 @@ private def flagText(flag: Flag of Text, label: Text)
   // the handle would need the `Effectful` capability only an `execute` block has.
   flag().value.or:
     val commandline = interpreter.interpret(cli.arguments)
-    interpreter.find(commandline, flag).stdlib.toList.headOption.map(_()).getOrElse(Unset)
+    interpreter.find(commandline, flag).head.let(_())
 
 // Each branch reads its flags *before* `execute`: reading a flag registers it (`Cli.register`),
 // which is what puts it in the completions for the subcommand it belongs to, and what lets a
@@ -257,7 +259,7 @@ object LiraTool uses parasite.threads, surveillance.Watcher:
         case upgrade() :: _ => execute(SelfUpgrade.upgrade())
         case Verify() :: Pathname(file) :: Nil => execute(verify(file))
         case Jar() :: universe :: Pathname(file) :: Nil => execute(storeJar(universe(), file))
-        case Add() :: rest if !rest.stdlib.isEmpty => execute(addCommand(rest.map(_())))
+        case Add() :: rest if !rest.nil => execute(addCommand(rest.map(_())))
         case Cache() :: rest          => execute(cache(rest.map(_())))
         case Pin() :: target :: Nil   => execute(pin(target(), true))
         case Unpin() :: target :: Nil => execute(pin(target(), false))
@@ -378,8 +380,8 @@ object LiraTool uses parasite.threads, surveillance.Watcher:
 // descends into each. Every subcommand lira declares belongs to a `CommandGroup` and no file
 // suggestion does, so that is the test.
 private def prune(help: Help): Help =
-  val children = help.subcommands.stdlib.filter(_.group.present)
-  help.copy(subcommands = List.from(children.map(prune)))
+  val children = help.subcommands.filter(_.group.present)
+  help.copy(subcommands = children.map { child => prune(child) })
 
 // The usage text is the dispatch's own structure, discovered by re-running it in tab-completion
 // mode (`Executive.help`), so a subcommand or flag cannot be added without appearing here, and
@@ -560,16 +562,19 @@ private def verify(file: Path on Local)(using cli: Cli): Exit = command:
     if manifest.development then t"development release"
     else manifest.version.let { version => t"$version" }.or(t"unversioned")
 
-  val advisories: scala.List[(Text, Text)] =
-    report.advisories.stdlib.toList.map { advisory => (t"advisory", Text(advisory.toString)) }
+  // `Verification.install` has checked that the lineage ends in this release's snapshot.
+  val snapshot = manifest.lineage.last.lest(Lira.Error(Lira.Error.Reason.LineageMismatch))
 
-  facts(scala.List
+  val advisories: List[(Text, Text)] =
+    report.advisories.map { advisory => (t"advisory", Text(advisory.toString)) }
+
+  facts(List
     ( (t"module", manifest.module),
       (t"version", version),
-      (t"snapshot", Lira.Hash.text(manifest.lineage.stdlib.last)),
+      (t"snapshot", Lira.Hash.text(snapshot)),
       (t"payload", Lira.Hash.text(manifest.payload.hash)),
-      (t"sections", Text(manifest.section.stdlib.map(_.realm.s).mkString(", "))),
-      (t"lineage", t"${manifest.lineage.stdlib.size} snapshots") ) ++ advisories)
+      (t"sections", manifest.section.map(_.realm).join(t", ")),
+      (t"lineage", t"${manifest.lineage.size} snapshots") ) + advisories)
 
   Out.println(t"")
   Out.println(t"verified (install grade)")
@@ -647,13 +652,13 @@ private def harvest(kind: Text, out: Path on Local, extra: proscenium.List[Text]
               releases,
               toolchain  = proscenium.List(Lira.Manifest.Tool(t"lira", t"0.1")),
               discipline = discipline,
-              allowMajor = { tag => majors.stdlib.contains(tag) })
+              allowMajor = { tag => majors.has(tag) })
 
       contracts.lay(false): contracts =>
         val target = directory.resolve(module.s).nn
         jnf.Files.createDirectories(target)
 
-        contracts.stdlib.foreach: (tag, bytes) =>
+        contracts.each: (tag, bytes) =>
           val file = target.resolve(s"$tag.lira").nn
           jnf.Files.write(file, Array.unsafeJvm(bytes))
           file.toFile.nn.setExecutable(true, false)
@@ -662,13 +667,13 @@ private def harvest(kind: Text, out: Path on Local, extra: proscenium.List[Text]
           val version = manifest.version.let { v => t"$v" }.or(t"unversioned")
 
           Out.println(t"$module $tag -> ${Text(file.toString)} ($version, lineage of ${manifest
-              .lineage.stdlib.size})")
+              .lineage.size})")
 
         true
 
     kind.s match
       case "jdk" =>
-        val path = sources.stdlib.headOption.getOrElse:
+        val path = sources.head.or:
           CtSym.location().or:
             Out.println(t"lira: no ct.sym found; pass its path explicitly")
             return Exit.Fail(1)
@@ -678,30 +683,30 @@ private def harvest(kind: Text, out: Path on Local, extra: proscenium.List[Text]
         val perModule = scala.collection.mutable.LinkedHashMap
             [Text, scala.collection.mutable.ListBuffer[HostRelease]]()
 
-        CtSym.releases(resolved).stdlib.foreach: release =>
+        CtSym.releases(resolved).each: release =>
           val tag = Text(s"jdk-$release")
           val modules = CtSym.modules(resolved, release)
-          Out.println(t"harvested $tag (${modules.stdlib.size} modules)")
+          Out.println(t"harvested $tag (${modules.size} modules)")
 
-          modules.stdlib.foreach: (module, content) =>
+          modules.each: (module, content) =>
             perModule.getOrElseUpdate(module, scala.collection.mutable.ListBuffer())
               += HostRelease(tag, content)
 
         var good = true
 
         perModule.foreach: (module, releases) =>
-          if !emit(module, proscenium.List.from(releases.toList)) then good = false
+          if !emit(module, releases.to(List)) then good = false
 
         if good then Exit.Ok else Exit.Fail(1)
 
       case "android" =>
-        if sources.stdlib.isEmpty then
+        if sources.nil then
           Out.println(t"lira: pass one android.jar per API level")
           return Exit.Fail(1)
 
         val level = java.util.regex.Pattern.compile("android-([0-9]+)").nn
 
-        val parsed = sources.stdlib.map: jar =>
+        val parsed = sources.map: jar =>
           val matcher = level.matcher(jar.s).nn
 
           val tag =
@@ -711,11 +716,11 @@ private def harvest(kind: Text, out: Path on Local, extra: proscenium.List[Text]
               Text(name.s.stripSuffix(".jar").nn)
 
           val surface = HostArchive.surface(Text(resolve(jar).toString))
-          Out.println(t"harvested $tag (${surface.stdlib.size} classes)")
+          Out.println(t"harvested $tag (${surface.size} classes)")
           (tag, surface)
 
-        val releases = proscenium.List.from:
-          parsed.sortBy { pair => pair(0).s }.map { pair => HostRelease(pair(0), pair(1)) }
+        val releases =
+          parsed.order { pair => pair(0).s }.map { pair => HostRelease(pair(0), pair(1)) }
 
         if emit(t"android", releases) then Exit.Ok else Exit.Fail(1)
 

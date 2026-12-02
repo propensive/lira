@@ -35,6 +35,8 @@ package lira
 import soundness.*
 
 import alphabets.hexLowerCase
+import dysasymptotics.linearAccess
+import dysasymptotics.linearSize
 import environments.daemonClientEnvironment
 import filesystemBackends.javaBaseFilesystem
 import filesystemOptions.createParents
@@ -43,6 +45,7 @@ import filesystemOptions.moveAtomically
 import filesystemOptions.overwritePreexisting
 import filesystemOptions.preserveSymlinks
 import logging.silentLogging
+import sortingAlgorithms.timsort
 import systems.javaBaseSystem
 
 // Command handlers for the node group (design/node.md §8): `serve`, `sync`, `node admit|retire|ls`
@@ -76,12 +79,12 @@ private def nodeAdmit(publicFile: Text, operatorFile: Optional[Text], config: Op
   val publicKey = NodeKey.loadPublic(clientPath(publicFile))
   val set = Admission.Set.load(settings.admissionFile)
   val fingerprint = NodeKey.fingerprint(publicKey)
-  val now = java.lang.System.currentTimeMillis
+  val now = soundness.now().long
 
   val record =
     Admission.Record.make(Admission.Kind.Admit, fingerprint, publicKey, now, operator, set.zone)
 
-  val next = set.merge(Admission.Set(scala.List(record)))
+  val next = set.merge(Admission.Set(List(record)))
   Admission.Set.save(settings.admissionFile, next)
   Out.println(t"admitted $fingerprint")
   next.zone.let { zone => Out.println(t"zone $zone") }
@@ -96,12 +99,12 @@ private def nodeRetire(fingerprint: Text, operatorFile: Optional[Text], config: 
   val operator = NodeKey.load(clientPath(operatorFile.lest(NodeError(operatorRequired))))
   val set = Admission.Set.load(settings.admissionFile)
   if set.zone.absent then abort(NodeError(t"the zone has no genesis record yet"))
-  val now = java.lang.System.currentTimeMillis
+  val now = soundness.now().long
 
   val record =
     Admission.Record.make(Admission.Kind.Retire, fingerprint, Unset, now, operator, set.zone)
 
-  Admission.Set.save(settings.admissionFile, set.merge(Admission.Set(scala.List(record))))
+  Admission.Set.save(settings.admissionFile, set.merge(Admission.Set(List(record))))
   Out.println(t"retired $fingerprint")
   Exit.Ok
 
@@ -114,7 +117,8 @@ private def nodeList(config: Optional[Text])(using cli: Cli): Exit = command:
     Out.println(t"zone (none: no genesis record)")
 
   Out.println(t"quorum ${set.quorum} of ${set.members.size}")
-  set.members.keys.toList.sortBy(_.s).foreach { member => Out.println(t"member $member") }
+  val members: List[Text] = set.members.keys.to[List]
+  members.order(_.s).each { member => Out.println(t"member $member") }
   Exit.Ok
 
 private def nodeCommand(arguments: List[Text], operator: Optional[Text], config: Optional[Text])
@@ -123,10 +127,10 @@ private def nodeCommand(arguments: List[Text], operator: Optional[Text], config:
 
   given Stdio = cli.stdio
 
-  arguments.stdlib match
-    case scala.List(t"admit", file)         => nodeAdmit(file, operator, config)
-    case scala.List(t"retire", fingerprint) => nodeRetire(fingerprint, operator, config)
-    case scala.List(t"ls")                  => nodeList(config)
+  arguments match
+    case List(t"admit", file)         => nodeAdmit(file, operator, config)
+    case List(t"retire", fingerprint) => nodeRetire(fingerprint, operator, config)
+    case List(t"ls")                  => nodeList(config)
 
     case _ =>
       Out.println(t"usage: lira node admit <public-key-file> --operator <key-file>")
@@ -202,8 +206,8 @@ private def sync(endpoint: Text, config: Optional[Text])(using cli: Cli): Exit =
 
   val settings =
     if path.existent() then NodeConfig.read(path) else
-      NodeConfig(t"127.0.0.1", 0, scala.List(), path, scala.List(endpoint), scala.List(),
-          scala.List(), Unset, 10000L, 15000L, 60000L, 268435456L, path)
+      NodeConfig(t"127.0.0.1", 0, List(), path, List(endpoint), List(),
+          List(), Unset, 10000L, 15000L, 60000L, 268435456L, path)
 
   val key =
     if settings.keyFile.existent() then NodeKey.load(settings.keyFile) else NodeKey.generate()
@@ -259,7 +263,7 @@ private def publishFile
         Out.println(t"lira: $endpoint holds the object, but a majority of its zone does not yet")
         Exit.Fail(1)
       else
-        abort(NodeError(t"$endpoint refused the object (${reply.status}): ${reply.text.s.trim.nn.tt}"))
+        abort(NodeError(t"$endpoint refused the object (${reply.status}): ${reply.text.trim}"))
 
 // Fetches one object by key into the local store (design/node.md §8), from the store itself if
 // it is already held, and writes it out if a file is named; otherwise its path in the store is
