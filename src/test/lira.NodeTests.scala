@@ -564,21 +564,13 @@ object NodeTests extends Suite(m"LIRA node tests"):
           java.nio.file.Files.delete:
             java.nio.file.Path.of(t"${g.store.root.encode}/coord/$name/@chain".s)
 
-          Names.chain(g.store, group, name).size
+          Names.chain(g.store, g.node.admission, name).size
 
         . assert(_ == 5)
 
         test(m"A view survives the wire"):
           PeerClient.view(g.url, name).let { view => (view.chains.size, view.chains.head.let(_.zone)) }
         . assert(_ == (1, group))
-
-        test(m"A zone of several nodes does not bind names yet"):
-          val record = Names.Record.make(name, Semver(1, 0, 0), t"aa"*32, t"bb"*32, t"cc"*32, t"dd"*32,
-              Unset, Unset, zone, now, writer)
-
-          status(PeerClient.bind(a.url, record))
-
-        . assert(_ == 501)
 
         test(m"A name resolves through the parent zone, the latest release by default"):
           val view = local.view(name)
@@ -614,9 +606,134 @@ object NodeTests extends Suite(m"LIRA node tests"):
 
         . assert(_ == (theirs.id, mine.id))
 
+        val again = Publishing.local(local, release(other, docs(t"mine again")), name, Names.Intent())
+
         test(m"The next local release is graded against the outer zone's later one"):
-          Publishing.local(local, release(other, docs(t"mine again")), name, Names.Intent()).version
+          again.version
         . assert(_ == Semver(2, 0, 2))
+
+        def promote(record: Names.Record): (Names.Record, Boolean) =
+          Publishing.promote
+            ( local.store, g.url, team, record, local.fetch(record.manifestKey).or(Data()),
+              local.fetch(record.envelopeKey).or(Data()), Names.Intent() )
+
+        val promoted = promote(again)
+
+        test(m"A release the outer zone would number the same is promoted as it is"):
+          (promoted(0).version, promoted(1), promoted(0).manifest == again.manifest, promoted(0).zone,
+              promoted(0).verifies(team.publicKey))
+
+        . assert(_ == (Semver(2, 0, 2), false, true, group, true))
+
+        test(m"A promoted release is no divergence"):
+          local.view(name).resolve(Semver(2, 0, 2)).let { resolution => (resolution.record.id, resolution.diverged) }
+        . assert(_ == (again.id, false))
+
+        test(m"Promoting it again changes nothing"):
+          (promote(again)(0).id, g.node.chain(name).size)
+        . assert(_ == (promoted(0).id, 7))
+
+        test(m"A release whose version was taken is assigned again, its payload untouched"):
+          val moved = promote(mine)
+          (moved(0).version, moved(1), moved(0).payload == mine.payload, moved(0).manifest == mine.manifest)
+
+        . assert(_ == (Semver(2, 0, 3), true, true, false))
+
+        // The zone of three nodes: a name is bound by a majority's votes (design/naming.md §4).
+        val shared = t"example.org/library"
+
+        def toZone(member: Member, release: Lira): Names.Record =
+          Publishing.remote(client, member.url, writer, release, shared, Names.Intent())
+
+        def chains: List[List[Semver]] = members.map(_.node.chain(shared).map(_.version))
+        val first = toZone(a, release(one, List()))
+
+        test(m"A name bound in a zone of several nodes is in every node's chain"):
+          members.map(_.node.chain(shared).map(_.id))
+        . assert(_ == List(List(first.id), List(first.id), List(first.id)))
+
+        test(m"Its certificate carries a majority's votes, and the other nodes hold it"):
+          val certificates: List[Optional[Names.Certificate]] =
+            b.store.keys().filter(_.domain == ObjectKey.Domain.Certificate).map: key =>
+              b.store.getObject(key).let { data => Names.Certificate.parse(data.utf8) }
+
+          certificates.compact.filter(_.record == first.id).map: certificate =>
+            (certificate.valid(admitted), certificate.voters(admitted).size >= 2)
+
+        . assert(_ == List((true, true)))
+
+        test(m"A certificate without a majority is not one"):
+          val vote = Names.Certificate.vote(first.id, a.key)
+          val forgery = Names.Certificate.vote(first.id, stranger)
+          Names.Certificate(first.id, zone, List(vote, forgery)).valid(admitted)
+
+        . assert(!_)
+
+        test(m"Any member takes the next publication"):
+          (toZone(b, release(one, docs(t"from b"))).version, chains.distinct.size)
+        . assert(_ == (Semver(1, 0, 1), 1))
+
+        test(m"A proposer that has been outbid bids again, higher"):
+          val head: Optional[Text] = a.node.chain(shared).last.let(_.id)
+          c.node.promise(shared, head, Names.Ballot(40, stranger.fingerprint))
+          b.node.promise(shared, head, Names.Ballot(40, stranger.fingerprint))
+          (toZone(a, release(one, docs(t"outbid"))).version, chains.distinct.size)
+
+        . assert(_ == (Semver(1, 0, 2), 1))
+
+        // Nodes are stopped and started here rather than inside a test: starting one needs the
+        // supervisor.
+        c.stop()
+        val minor = toZone(a, release(two, List())).version
+        val behind = c.node.chain(shared).size
+        c.start()
+        c.node.pull(a.url)
+
+        test(m"A majority is enough, and the node that missed it catches up by anti-entropy"):
+          (minor, behind, c.node.chain(shared).size)
+        . assert(_ == (Semver(1, 1, 0), 3, 4))
+
+        b.stop()
+        c.stop()
+        val refusal = capture[NodeError](toZone(a, release(two, docs(t"half way")))).detail
+        b.start()
+        c.start()
+
+        test(m"Without a majority nothing is bound"):
+          (refusal.contains(t"majority"), a.node.chain(shared).size)
+        . assert(_ == (true, 4))
+
+        // A record two of the three nodes have accepted, whose proposer then stopped: nobody
+        // was told it was committed, and nobody may now choose another for its slot.
+        val stranded: Names.Record =
+          val view = a.node.view(shared)
+          val previous = view.base(Unset).let(a.node.release(_))
+          val dev = release(two, docs(t"half way"))
+          val bytes = Publishing.signedFile(dev, Names.assign(shared, dev, view, Names.Intent(), previous), writer)
+          val ingested = client.ingest(bytes)
+          val made = Publishing.record(shared, view, Lira.read(bytes), ingested.manifestHex, writer)
+          PeerClient.publish(a.url, writer, made.manifestKey, client.fetch(Store.Tier.Manifest, ingested.manifestHex))
+          PeerClient.publish(a.url, writer, made.envelopeKey, Lira.read(bytes).compressed)
+          val ballot = Names.Ballot(90, a.key.fingerprint)
+          a.node.promise(shared, made.previous, ballot)
+          b.node.promise(shared, made.previous, ballot)
+          a.node.accept(ballot, made)
+          b.node.accept(ballot, made)
+          made
+
+        test(m"A record accepted but never committed is in no chain"):
+          chains.map(_.size)
+        . assert(_ == List(4, 4, 4))
+
+        test(m"A publication left half way is finished by the next proposer, ahead of its own"):
+          val outcome = capture[NodeError](toZone(c, release(two, docs(t"the next")))).detail
+          (outcome.contains(t"meanwhile"), members.map(_.node.chain(shared).last.let(_.id)))
+
+        . assert(_ == (true, List(stranded.id, stranded.id, stranded.id)))
+
+        test(m"After which the next publication goes through"):
+          toZone(c, release(two, docs(t"the next"))).version
+        . assert(_ == Semver(1, 1, 2))
 
         test(m"The parent line may give the parent zone an alias"):
           val dir = tempStore().root

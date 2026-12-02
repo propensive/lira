@@ -84,6 +84,7 @@ object Store:
     case Tier.Blob         => Lira.Hash(Lira.Hash.Domain.Blob, data).bytes
     case Tier.Derivative   => Lira.Hash(Lira.Hash.Domain.Derivative, data).bytes
     case Tier.Name         => domainHash(ObjectKey.Domain.Name.text, data)
+    case Tier.Certificate  => domainHash(ObjectKey.Domain.Certificate.text, data)
 
   // §5.2 fixes the byte layout, so splitting a file needs no TEL parsing: the separator is
   // the first line consisting of exactly `##`.
@@ -108,7 +109,7 @@ object Store:
   // object is self-verifying on the wire (design/node.md §2); on disk it is a hard link where
   // the filesystem allows one.
   enum Tier:
-    case Manifest, Payload, PayloadBytes, Blob, Derivative, Name
+    case Manifest, Payload, PayloadBytes, Blob, Derivative, Name, Certificate
 
     def dirName: Text = this match
       case Manifest     => t"manifest"
@@ -117,9 +118,10 @@ object Store:
       case Blob         => t"blob"
       case Derivative   => t"derivative"
       case Name         => t"name"
+      case Certificate  => t"certificate"
 
   object Tier:
-    val all: List[Tier] = List(Manifest, Payload, PayloadBytes, Blob, Derivative, Name)
+    val all: List[Tier] = List(Manifest, Payload, PayloadBytes, Blob, Derivative, Name, Certificate)
 
   case class Ingested
     ( manifestHex: Text,
@@ -436,7 +438,7 @@ class Store(val root: Path on Linux):
       path.moveTo(target)
       corrupted = t"${tier.dirName}/${path.name}" :: corrupted
 
-    List(Tier.Manifest, Tier.PayloadBytes, Tier.Blob, Tier.Derivative, Tier.Name).each: tier =>
+    List(Tier.Manifest, Tier.PayloadBytes, Tier.Blob, Tier.Derivative, Tier.Name, Tier.Certificate).each: tier =>
       objects(tier).each: path =>
         count += 1
         val good = safely(fetch(tier, path.name)).present

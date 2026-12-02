@@ -120,6 +120,7 @@ val Sync = Subcommand("sync", "fetch what a peer has published that this store l
 val NodeCmd = Subcommand("node", "manage the zone's admitted set (admit/retire/ls)", group = NodeGroup)
 val Publish = Subcommand("publish", "publish a file into a zone, by its key or under a name", group = NodeGroup)
 val Fetch = Subcommand("fetch", "fetch an object by its key, or a release by its name, into the store", group = NodeGroup)
+val Promote = Subcommand("promote", "publish a locally named release in a wider zone", group = NodeGroup)
 val Resolve = Subcommand("resolve", "show the release a name and version resolve to", group = NodeGroup)
 val Key = Subcommand("key", "generate a node, operator or writer key (gen)", group = NodeGroup)
 
@@ -378,6 +379,17 @@ object LiraTool uses parasite.threads, surveillance.Watcher:
             case _ =>
               execute(usage(usageHelp(), Exit.Fail(1)))
 
+        case Promote() :: rest =>
+          val to = flagText(To, t"url")
+          val writer = flagText(Writer, t"key-file")
+          val config = flagText(Config, t"file")
+          val zone = flagText(Zone, t"zone")
+          val intent = Names.Intent(Major().present, Patch().present, Unset)
+
+          rest match
+            case reference :: Nil => execute(promoteName(reference(), zone, to, writer, intent, config))
+            case _                => execute(usage(usageHelp(), Exit.Fail(1)))
+
         case Resolve() :: rest =>
           val from = flagText(From, t"url")
           val zone = flagText(Zone, t"zone")
@@ -463,6 +475,8 @@ private def usage(help: Optional[Help], exit: Exit)(using cli: Cli): Exit =
   Out.println(t"                           :version; --from names the node, --zone a zone, and")
   Out.println(t"                           --out a file to write, else the store path is printed")
   Out.println(t"  resolve                  a name with an optional :version; prints its name record")
+  Out.println(t"  promote                  a name with an optional :version, bound in the local zone;")
+  Out.println(t"                           --zone or --to names the wider zone (default: the parent)")
   Out.println(t"")
   Out.println(t"A `+<tag>` argument to `harvest` sanctions that release as a major — a removal")
   Out.println(t"in the vendor's history — beginning a fresh lineage.")

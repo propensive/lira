@@ -436,3 +436,49 @@ private def resolveName
         Out.println(t"wrote ${file.encode}")
 
   Exit.Ok
+
+// Promotes a release from this machine's zone to a wider one (design/naming.md §5): the parent
+// by default, or the zone or node named.
+private def promoteName
+  ( reference:  Text,
+    zone:       Optional[Text],
+    to:         Optional[Text],
+    writerFile: Optional[Text],
+    intent:     Names.Intent,
+    config:     Optional[Text] )
+  ( using cli: Cli )
+:   Exit = command:
+
+  given Stdio = cli.stdio
+  val (name, version) = referenceOf(reference)
+  val settings = settingsAt(configPathOf(config))
+
+  val endpoint: Text = zoneTarget(zone, to.or(if zone.absent then settings.let(_.parent).let(_(0)) else Unset), settings) match
+    case ZoneTarget.Remote(endpoint) => endpoint
+    case ZoneTarget.Local            => abort(NodeError(t"--to <url> is required: no parent zone is configured"))
+
+  val keyFile = writerFile.let(clientPath(_)).or(settings.let(_.keyFile)).lest:
+    NodeError(t"--writer <key-file> is required: no node key is configured")
+
+  val node = localZone(Store.default(), configPathOf(config))
+
+  val record = Names.View(List(Names.Chain(node.zone, node.chain(name)))).resolve(version).let(_.record).lest:
+    NodeError(t"nothing is published as $reference in the local zone")
+
+  val head = node.fetch(record.manifestKey).lest(NodeError(t"the manifest of $reference was not found"))
+  val envelope = node.fetch(record.envelopeKey).lest(NodeError(t"the payload of $reference was not found"))
+
+  val (made, reassigned) =
+    Publishing.promote(node.store, endpoint, NodeKey.load(keyFile), record, head, envelope, intent)
+
+  Out.println(made.reference)
+  Out.println(t"record ${made.id}")
+  Out.println(t"manifest ${made.manifestKey.text}")
+
+  if reassigned then
+    Out.println:
+      t"lira: ${record.version} was taken at $endpoint, so the release was assigned ${made.version} "
+      + t"there; its payload is unchanged"
+
+  Exit.Ok
+

@@ -96,7 +96,7 @@ object Publishing:
     val previous: Optional[Lira] = view.base(intent.onto).let: record =>
       node.release(record).lest(NodeError(t"${record.reference} cannot be read"))
 
-    val manifest = Names.assign(release, view, intent, previous)
+    val manifest = Names.assign(name, release, view, intent, previous)
     val bytes = signedFile(release, manifest, node.identity)
     val ingested = node.store.ingest(bytes)
     val assigned = Lira.read(bytes)
@@ -126,25 +126,69 @@ object Publishing:
 
       lira.lest(NodeError(t"${record.reference} cannot be read from $endpoint"))
 
-    val manifest = Names.assign(release, view, intent, previous)
+    val manifest = Names.assign(name, release, view, intent, previous)
     val bytes = signedFile(release, manifest, writer)
     val ingested = store.ingest(bytes)
     val assigned = Lira.read(bytes)
     val made = record(name, view, assigned, ingested.manifestHex, writer)
-    val head = store.fetch(Store.Tier.Manifest, ingested.manifestHex)
-    refused(t"the manifest", PeerClient.publish(endpoint, writer, made.manifestKey, head), endpoint)
+    deliver(endpoint, writer, made, store.fetch(Store.Tier.Manifest, ingested.manifestHex), assigned.compressed)
+    made
 
-    refused
-      (t"the payload", PeerClient.publish(endpoint, writer, made.envelopeKey, assigned.compressed),
-       endpoint)
+  // The release's two objects, then the record: the commit point (design/naming.md §4).
+  private def deliver(endpoint: Text, writer: NodeKey, made: Names.Record, head: Data, envelope: Data)
+  :   Unit raises NodeError =
+
+    refused(t"the manifest", PeerClient.publish(endpoint, writer, made.manifestKey, head), endpoint)
+    refused(t"the payload", PeerClient.publish(endpoint, writer, made.envelopeKey, envelope), endpoint)
 
     PeerClient.bind(endpoint, made).lay(abort(NodeError(t"no answer from $endpoint"))): reply =>
       if reply.status == 409
-      then abort(NodeError(t"$name gained a release at $endpoint meanwhile; publish again"))
+      then abort(NodeError(t"${made.name} gained a release at $endpoint meanwhile; publish again"))
+      else if reply.status == 503
+      then abort(NodeError(t"a majority of the zone at $endpoint did not answer; publish again"))
       else if !reply.ok
       then abort(NodeError(t"$endpoint refused the name (${reply.status}): ${reply.text.trim}"))
 
-    made
+  // Promotion (design/naming.md §5): a release bound in one zone is bound in a wider one. Where
+  // the wider zone would derive the version it already has, it goes as it is — the same manifest,
+  // byte for byte, under a new record signed by a writer of that zone. Where it would not —
+  // someone else took the version meanwhile — the manifest is assigned again there, the payload
+  // untouched. The second element says which happened: whether the release was re-assigned.
+  def promote
+    ( store:    Store,
+      endpoint: Text,
+      writer:   NodeKey,
+      record:   Names.Record,
+      head:     Data,
+      envelope: Data,
+      intent:   Names.Intent )
+  :   (Names.Record, Boolean) raises Io.Error raises StoreError raises Lira.Error raises NodeError =
+
+    val lira = Lira.read(file(record, head, envelope))
+    val view = PeerClient.view(endpoint, record.name).lest(NodeError(t"no answer from $endpoint"))
+    val there: Optional[Names.Record] = view.resolve(record.version).let(_.record)
+
+    if there.let(_.manifest == record.manifest).or(false) then (there.or(record), false) else
+      def held(key: ObjectKey): Optional[Data] =
+        store.getObject(key).or(PeerClient.fetch(endpoint, key))
+
+      val previous: Optional[Lira] = view.predecessor(record.version).let: before =>
+        val read: Optional[Lira] = held(before.manifestKey).let: head =>
+          held(before.envelopeKey).let { envelope => Lira.read(Names.file(head, envelope)) }
+
+        read.lest(NodeError(t"${before.reference} cannot be read from $endpoint"))
+
+      if Names.fastForward(lira, view, previous) then
+        val own = view.chains.head
+
+        val made = Names.Record.make(record.name, record.version, record.snapshot, record.manifest,
+            record.payload, record.envelope, own.let(_.head).let(_.id), view.outerHead.let(_.id),
+            own.let(_.zone), now().long, writer)
+
+        deliver(endpoint, writer, made, head, envelope)
+        (made, false)
+      else
+        (remote(store, endpoint, writer, lira, record.name, intent), true)
 
   // The release a record names, as a file: its two objects, joined, read, and compared with the
   // record. Whoever supplied the record and the bytes is trusted for neither.

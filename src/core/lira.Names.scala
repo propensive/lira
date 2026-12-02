@@ -37,6 +37,7 @@ import soundness.*
 import alphabets.hexLowerCase
 import dysasymptotics.linearSize
 import filesystemBackends.javaBaseFilesystem
+import filesystemOptions.deleteRecursively
 
 // The naming layer of design/naming.md: a zone binds a coordinate and a derived version to one
 // release by a writer-signed **name record**, and the records of one coordinate in one zone form
@@ -74,6 +75,10 @@ object Names:
     && (left.minor < right.minor || left.minor == right.minor && left.patch < right.patch)
 
   def hex(hash: Lira.Hash): Text = hash.bytes.serialize[Hex]
+
+  // A manifest carries a bare module name and the domain lives at resolution (glossary,
+  // *coordinate*): a release may be bound under its module name, or under that name in a domain.
+  def names(name: Text, module: Text): Boolean = name == module || name.ends(t"/$module")
 
   object Record:
     private def body
@@ -311,8 +316,11 @@ object Names:
   // `view.base(intent.onto)`, which the caller has loaded. Refused if the grade is more than
   // the intent allows, or if the version it derives is taken — which is what extending an older
   // series beyond a patch, or past a later major, comes to: a fork the lineage cannot number.
-  def assign(release: Lira, view: View, intent: Intent, previous: Optional[Lira])
+  def assign(name: Text, release: Lira, view: View, intent: Intent, previous: Optional[Lira])
   :   Lira.Manifest raises Lira.Error raises NodeError =
+
+    if !names(name, release.manifest.module)
+    then abort(NodeError(t"the release is of module ${release.manifest.module}, which $name does not name"))
 
     intent.onto.let: series =>
       if previous.absent then abort(NodeError(t"no release in the ${series.text} series to extend"))
@@ -326,6 +334,16 @@ object Names:
     then abort(NodeError(t"$version is already assigned; this release would fork the lineage"))
 
     release.manifest.copy(version = version, lineage = lineage)
+
+  // Whether a release already assigned elsewhere can enter a zone as it is (design/naming.md §5):
+  // its version is free there, and grading it against `previous` — the release of
+  // `view.predecessor` of its version — gives the version and lineage it already carries.
+  def fastForward(lira: Lira, view: View, previous: Optional[Lira]): Boolean raises Lira.Error =
+    lira.manifest.version.lay(false): version =>
+      !view.bound(version) && {
+        val (derived, lineage, _) = derive(lira, previous, true)
+        derived == version && lineage.map(hex(_)) == lira.manifest.lineage.map(hex(_))
+      }
 
   // The receiving zone's own derivation (design/naming.md §4): a record is accepted only if the
   // release is what it says, its version is free, and grading it against `previous` — the
@@ -342,6 +360,9 @@ object Names:
     if !record.describes(lira)
     then abort(NodeError(t"the record does not describe the release it names"))
 
+    if !names(record.name, lira.manifest.module)
+    then abort(NodeError(t"the release is of module ${lira.manifest.module}, which ${record.name} does not name"))
+
     if view.bound(record.version)
     then abort(NodeError(t"${record.version} is already assigned to another release"))
 
@@ -354,6 +375,106 @@ object Names:
     then abort(NodeError(t"the release's lineage does not extend its predecessor's"))
 
     Buildpath.publishable(lira.manifest, published)
+
+
+  // ---- Quorum commit (design/naming.md §4) -----------------------------------------------------
+
+  // A record is committed in a zone of several nodes when a majority of the admitted set has
+  // voted for it, and their signatures over its id are its **certificate**: a self-verifying
+  // object anyone who knows the admitted set can check. The votes are gathered by single-decree
+  // Paxos on the slot after a chain's head, so two records can never both gain a majority there.
+  object Certificate:
+    def input(record: Text): Data = Store.domainHash(t"lira/1:name-vote", Lines.bytes(record))
+    def vote(record: Text, node: NodeKey): (Text, Data) = (node.fingerprint, node.sign(input(record)))
+
+    def parse(text: Text): Optional[Certificate] =
+      val pairs = Lines.of(text).map(Lines.split)
+      def field(name: Text): Optional[Text] = pairs.seek(_(0) == name).let(_(1))
+
+      val votes: List[Optional[(Text, Data)]] = pairs.filter(_(0) == t"vote").map: pair =>
+        Lines.words(pair(1)) match
+          case List(node, signature) => Lines.hex(signature).let((node, _))
+          case _                     => Unset
+
+      if field(t"certificate") != t"1" then Unset
+      else field(t"record").let(Certificate(_, field(t"zone"), votes.compact))
+
+  case class Certificate(record: Text, zone: Optional[Text], votes: List[(Text, Data)]):
+    def render: Text =
+      val lines = List[Optional[Text]](t"certificate 1", t"record $record", zone.let { zone => t"zone $zone" })
+      val voteLines = votes.map { (node, signature) => t"vote $node ${signature.serialize[Hex]}" }
+      (lines.compact + voteLines).map { line => t"$line\n" }.join
+
+    lazy val bytes: Data = Lines.bytes(render)
+    lazy val key: ObjectKey = ObjectKey.of(ObjectKey.Domain.Certificate, bytes)
+
+    // The members whose votes verify, each counted once.
+    def voters(admission: Admission.Set): List[Text] =
+      votes.map(_(0)).distinct.filter: node =>
+        admission.members.at(node).lay(false): publicKey =>
+          votes.exists { vote => vote(0) == node && NodeKey.verify(Certificate.input(record), vote(1), publicKey) }
+
+    def valid(admission: Admission.Set): Boolean =
+      zone == admission.zone && voters(admission).size >= admission.quorum
+
+  object Ballot:
+    def parse(text: Text): Optional[Ballot] = Lines.words(text) match
+      case List(counter, node) => Lines.long(counter).let(Ballot(_, node))
+      case _                   => Unset
+
+  case class Ballot(counter: Long, node: Text):
+    def text: Text = t"$counter $node"
+    def exceeds(other: Ballot): Boolean =
+      counter > other.counter || counter == other.counter && node.s.compareTo(other.node.s) > 0
+
+  // A ballot and the record proposed, or already accepted, under it — as an accept request
+  // carries them, and as a promise reports what its node had accepted.
+  object Proposal:
+    def render(accepted: Optional[(Ballot, Record)]): Text =
+      accepted.lay(t"promised\n") { (ballot, record) => t"ballot ${ballot.text}\n${record.render}" }
+
+    def parse(text: Text): Optional[(Ballot, Record)] =
+      Lines.of(text).head.let(Lines.split(_)).let: first =>
+        if first(0) != t"ballot" then Unset else
+          Ballot.parse(first(1)).let: ballot =>
+            text.offsetOf(t"name-record 1").let { start => Record.parse(text.skip(start.n0)) }.let((ballot, _))
+
+  // What a node has promised and accepted for the slot after `previous`; it is kept on disk, so
+  // a restart does not let the node vote twice.
+  case class Slot(previous: Optional[Text], promised: Optional[Ballot], accepted: Optional[(Ballot, Text)]):
+    def render: Text =
+      val lines = List[Optional[Text]]
+        ( t"previous ${previous.or(t"-")}", promised.let { ballot => t"promised ${ballot.text}" },
+          accepted.let { (ballot, record) => t"accepted ${ballot.text} $record" } )
+
+      lines.compact.map { line => t"$line\n" }.join
+
+  private def slotPath(store: Store, name: Text): Path on Linux =
+    unsafely(t"${store.root.encode}/coord/$name/@slot".as[Path on Linux])
+
+  // The slot after `head`; whatever was kept for an earlier slot is spent.
+  def slot(store: Store, name: Text, head: Optional[Text]): Slot raises Io.Error =
+    val path = slotPath(store, name)
+
+    val kept: Optional[Slot] =
+      if !path.existent() then Unset else
+        val pairs = Lines.of(path.read[Data].utf8).map(Lines.split)
+        def field(name: Text): Optional[Text] = pairs.seek(_(0) == name).let(_(1))
+
+        val accepted: Optional[(Ballot, Text)] = field(t"accepted").let: value =>
+          Lines.words(value) match
+            case List(counter, node, record) => Lines.long(counter).let { counter => (Ballot(counter, node), record) }
+            case _                           => Unset
+
+        field(t"previous").let: previous =>
+          Slot(if previous == t"-" then Unset else previous, field(t"promised").let(Ballot.parse(_)), accepted)
+
+    kept.let { slot => if slot.previous == head then slot else Unset }.or(Slot(head, Unset, Unset))
+
+  def keep(store: Store, name: Text, slot: Slot): Unit raises Io.Error =
+    Lines.write(slotPath(store, name), Lines.bytes(slot.render))
+
+  def record(store: Store, id: Text): Optional[Record] = load(store, id)
 
   // ---- The chain in a store ------------------------------------------------------------------
 
@@ -374,11 +495,25 @@ object Names:
       safely[Io.Error | StoreError](store.getObject(ObjectKey(ObjectKey.Domain.Name, id)))
       . let { data => Record.parse(data.utf8) }
 
-  // Follows `previous` links from the first record; records left over belong to no chain.
-  private def rebuild(store: Store, zone: Optional[Text], name: Text): List[Record] raises Io.Error =
+  // Follows `previous` links from the first record; records left over belong to no chain. Where
+  // the zone has admitted members, only a record with a valid certificate is in the chain.
+  private def rebuild(store: Store, admission: Admission.Set, name: Text)
+  :   List[Record] raises Io.Error =
+
+    val zone = admission.zone
+    val keys = store.keys()
+
+    val certified: List[Text] =
+      keys.filter(_.domain == ObjectKey.Domain.Certificate).map: key =>
+        safely[Io.Error | StoreError](store.getObject(key)).let { data => Certificate.parse(data.utf8) }
+
+      . compact.filter(_.valid(admission)).map(_.record)
+
     val all: List[Record] =
-      store.keys().filter(_.domain == ObjectKey.Domain.Name).map { key => load(store, key.hex) }
-      . compact.filter { record => record.name == name && record.zone == zone }
+      keys.filter(_.domain == ObjectKey.Domain.Name).map { key => load(store, key.hex) }
+      . compact.filter: record =>
+          record.name == name && record.zone == zone
+          && (admission.members.size == 0 || certified.has(record.id))
 
     def follow(chain: List[Record]): List[Record] =
       val head: Optional[Text] = chain.head.let(_.id)
@@ -386,8 +521,9 @@ object Names:
 
     follow(List()).reverse
 
-  def chain(store: Store, zone: Optional[Text], name: Text): List[Record] raises Io.Error =
+  def chain(store: Store, admission: Admission.Set, name: Text): List[Record] raises Io.Error =
     val path = indexPath(store, name)
+    val zone = admission.zone
 
     val indexed: Optional[List[Record]] =
       if !path.existent() then Unset else
@@ -395,9 +531,15 @@ object Names:
         if records.exists(_.absent) then Unset else records.compact
 
     indexed.let { records => if linked(records) && records.all(_.zone == zone) then records else Unset }.or:
-      val records = rebuild(store, zone, name)
+      val records = rebuild(store, admission, name)
       if !records.nil then index(store, name, records)
       records
+
+  // Forgets the index of a name, so that the next reading rebuilds it: what a node does when a
+  // record or a certificate reaches it by replication rather than by a commit.
+  def invalidate(store: Store, name: Text): Unit raises Io.Error =
+    val path = indexPath(store, name)
+    if path.existent() then path.delete()
 
   private def index(store: Store, name: Text, records: List[Record]): Unit raises Io.Error =
     Lines.write(indexPath(store, name), Lines.bytes(records.map { record => t"${record.id}\n" }.join))
