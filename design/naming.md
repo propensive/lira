@@ -4,7 +4,7 @@ How a release gets a name. [`node.md`](node.md) makes the store a replicated fil
 **zone** of nodes converges on one set of self-verifying objects, and a miss is asked of the
 parent zone. Nothing there has a name; a published file is bytes under a hash. This document is
 the layer above it: a zone is also an **authority for names**, binding a reference such as
-`propensive.dev/orthant:1.8.7` to one release by a signed **name record**, deriving the version
+`propensive.dev/jiku:1.8.7` to one release by a signed **name record**, deriving the version
 itself from the compatibility algebra, and passing what it cannot resolve to the zone outside
 it.
 
@@ -53,7 +53,7 @@ admission record (node.md §4) it is the exact bytes of a keyword-led body, sign
 
 ```text
 name-record 1
-name propensive.dev/orthant
+name propensive.dev/jiku
 version 1.7.4
 snapshot <hex>
 manifest <manifest-bytes hex>
@@ -190,8 +190,8 @@ Promotion makes a release bound in one zone bound in a wider one. It is a **fast
 published in Z or in an ancestor of Z. This is ↯/a.1.19 with "published" read as in §3, and it
 is what stops a public release depending on something only a team can see.
 
-The case this is designed for. Alice publishes a build of `propensive.dev/orthant` into `group`,
-where it becomes `1.7.4`. Bob builds against it; his release records orthant's *snapshot*. Alice
+The case this is designed for. Alice publishes a build of `propensive.dev/jiku` into `group`,
+where it becomes `1.7.4`. Bob builds against it; his release records Jiku's *snapshot*. Alice
 promotes to `public`:
 
 - if `public` still ends at `1.7.3`, her release is `1.7.4` there too, the same file;
@@ -257,7 +257,7 @@ names, so it takes over that document's hosting and directory planes.
 A pin overrides resolution for one checkout: a line in the project's `local.tel` such as
 
 ```text
-pin propensive.dev/orthant:1.7.3 <manifest hash, 64 hex digits>
+pin propensive.dev/jiku:1.7.3 <manifest hash, 64 hex digits>
 ```
 
 says that when `lira` is asked for that version here it serves the release with that hash,

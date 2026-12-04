@@ -83,7 +83,7 @@ object ZoneNode:
   // `objects/lira/1:blob/<hex>`.
   def objectPath(key: ObjectKey): Text = t"$prefix/objects/${key.domain.text}/${key.hex}"
 
-  // The name route carries the coordinate, slashes and all: `names/propensive.dev/orthant`.
+  // The name route carries the coordinate, slashes and all: `names/propensive.dev/jiku`.
   def namePath(name: Text): Text = t"$prefix/names/$name"
 
   // The algorithms a manifest signature may name; ML-DSA-65 is the only one (spec §15.1).
