@@ -50,7 +50,7 @@ import filesystemOptions.deleteRecursively
 // — which release a new one is graded against, what a diverged version resolves to — is stated
 // once.
 object Names:
-  val first: Semver = Semver(1, 0, 0)
+  val first: Semver = v"1.0.0"
 
   // A coordinate is kebab-case segments joined by `/` or `.` (spec §14, `module-name`), which is
   // also what makes it safe as a relative path under the store.

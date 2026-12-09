@@ -113,7 +113,7 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
       // `Data` is a frozen-array capability, and returning one out of the supervisor's scope
       // freshens its capture set past what the enclosing method can admit.
       val out: Text = supervise:
-        val directory: soundness.Path on Linux = unsafely(temporaryDirectory / Uuid())
+        val directory: soundness.Path on Linux = unsafely(temporaryDirectory / Uuid()(using Random.global))
         Files.createDirectories(Paths.get(directory.encode.s))
         Javac(Nil)(LocalClasspath())(sources(base, derived, api, holder), directory).complete()
 
@@ -248,7 +248,7 @@ object ClassfileDisciplineTests extends Suite(m"LIRA classfile/1 discipline test
 
     def compile(base: Text, derived: Text, api: Text, holder: Text = holder) =
       val out: Text = supervise:
-        val directory: soundness.Path on Linux = unsafely(temporaryDirectory / Uuid())
+        val directory: soundness.Path on Linux = unsafely(temporaryDirectory / Uuid()(using Random.global))
         Files.createDirectories(Paths.get(directory.encode.s))
         Javac(Nil)(LocalClasspath())(sources(base, derived, api, holder), directory).complete()
 

@@ -37,6 +37,7 @@ import contingency.*
 import fulminate.*
 import gossamer.*
 import revolution.Semver
+import revolution.v
 import rudiments.*
 import vacuous.*
 
@@ -73,7 +74,7 @@ object HostContracts:
 
     var previous: Optional[List[Atomization]] = Unset
     var lineage: List[Lira.Hash] = List()
-    var version: Semver = Semver(0, 1, 0)
+    var version: Semver = v"0.1.0"
 
     releases.each: release =>
       val atomizations = registry.atomize(release.content, context)
@@ -86,10 +87,10 @@ object HostContracts:
       before0.let: before =>
         Grade.between(before, atomizations) match
           case Grade.Patch =>
-            version = Semver(version.major, version.minor, version.patch + 1)
+            version = Versioning.expected(version, Grade.Patch)
 
           case Grade.Minor =>
-            version = Semver(version.major, version.minor + 1, 0)
+            version = Versioning.expected(version, Grade.Minor)
             lineage = List.append(lineage, snapshot)
 
           case Grade.Major =>
@@ -97,9 +98,7 @@ object HostContracts:
             then abort(Lira.Error(Reason.UngradedSuccessor(release.tag)))
 
             // §12.5: in the 0 series the minor conventionally carries breaking steps.
-            version =
-              if version.major == 0 then Semver(0, version.minor + 1, 0)
-              else Semver(version.major + 1, 0, 0)
+            version = Versioning.expected(version, Grade.Major)
 
             lineage = List(snapshot)
 

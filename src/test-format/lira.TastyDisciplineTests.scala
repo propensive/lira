@@ -91,7 +91,7 @@ object TastyDisciplineTests extends Suite(m"LIRA tasty/2 discipline tests"):
     :   (List[Text], List[Text], Text) =
 
       supervise:
-        val out: soundness.Path on Linux = unsafely(temporaryDirectory / Uuid())
+        val out: soundness.Path on Linux = unsafely(temporaryDirectory / Uuid()(using Random.global))
         Files.createDirectories(Paths.get(out.encode.s))
 
         val process =

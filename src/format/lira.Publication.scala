@@ -34,6 +34,7 @@ package lira
 
 import contingency.*
 import revolution.Semver
+import revolution.v
 import vacuous.*
 
 // Version assignment: publishing is the act of taking a development release — identified purely
@@ -72,7 +73,7 @@ object Publication:
       case _ =>
         // A module's first published release: the initial development series begins at 0.0.0's
         // first minor, and its lineage is this snapshot alone.
-        release.manifest.copy(version = Semver(0, 1, 0), lineage = List(snapshot))
+        release.manifest.copy(version = v"0.1.0", lineage = List(snapshot))
 
     Buildpath.publishable(manifest, published)
     sign(manifest)

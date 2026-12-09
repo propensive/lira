@@ -101,7 +101,7 @@ object SetTrie:
       case Branch(children, _) => children.map(_.let(_.size).or(0)).total
 
   // The child slot a leaf hash occupies at a depth: its `depth`th hex digit.
-  def slot(leafHex: Text, depth: Int): Int = Character.digit(leafHex.s.charAt(depth), 16)
+  def slot(leafHex: Text, depth: Int): Int = java.lang.Character.digit(leafHex.s.charAt(depth), 16)
 
   // A branch with no children yet.
   val empty: Sequence[Optional[Node]] = List.fill[Optional[Node]](fanout)(Unset).to[Sequence]

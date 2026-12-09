@@ -33,6 +33,7 @@
 package lira
 
 import scala.language.unsafeNulls
+import revolution.v
 
 import anticipation.*
 import contingency.*
@@ -99,7 +100,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
 
       val manifest = Lira.Manifest(
         module    = t"example-core",
-        version   = revolution.Semver(0, 1, 0),
+        version   = v"0.1.0",
         lineage   = List(snapshot),
         toolchain = List(Lira.Manifest.Tool(t"scala", t"3.9.0")),
         owns      = List(t"example"),
@@ -701,25 +702,25 @@ object FormatTests extends Suite(m"LIRA format tests"):
       . assert(_ == (0, 0))
 
       test(m"the algebra assigns patch, minor and major versions"):
-        val version = Semver(1, 2, 3)
+        val version = v"1.2.3"
 
         (Versioning.expected(version, Grade.Patch),
          Versioning.expected(version, Grade.Minor),
          Versioning.expected(version, Grade.Major))
-      . assert(_ == (Semver(1, 2, 4), Semver(1, 3, 0), Semver(2, 0, 0)))
+      . assert(_ == (v"1.2.4", v"1.3.0", v"2.0.0"))
 
       test(m"suffixed versions are not numeric"):
-        (Versioning.numeric(Semver(1, 2, 3)),
+        (Versioning.numeric(v"1.2.3"),
          Versioning.numeric(Semver(1, 2, 3, prerelease = List(t"RC1"))))
       . assert(_ == (true, false))
 
       test(m"a version matching the projection raises no advisory"):
-        Versioning.advisories(Semver(1, 3, 0), Semver(1, 2, 3), Grade.Minor).size
+        Versioning.advisories(v"1.3.0", v"1.2.3", Grade.Minor).size
       . assert(_ == 0)
 
       test(m"a version defying the projection raises an advisory"):
-        Versioning.advisories(Semver(1, 2, 4), Semver(1, 2, 3), Grade.Minor)
-      . assert(_ == List(Lira.Advisory.VersionMismatch(Semver(1, 2, 4), Semver(1, 3, 0))))
+        Versioning.advisories(v"1.2.4", v"1.2.3", Grade.Minor)
+      . assert(_ == List(Lira.Advisory.VersionMismatch(v"1.2.4", v"1.3.0")))
 
       test(m"a suffixed version raises a not-numeric advisory"):
         val suffixed = Semver(1, 2, 3, prerelease = List(t"RC1"))
@@ -887,7 +888,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
 
         val manifest = Lira.Manifest(
           module      = t"example-core",
-          version     = revolution.Semver(0, 1, 0),
+          version     = v"0.1.0",
           lineage     = List(Snapshot(atomizations)),
           toolchain   = List(Lira.Manifest.Tool(t"scala", t"3.9.0")),
           api         = List(Lira.Manifest.Api(t"opaque/1", blob(atomsData))),
@@ -1349,26 +1350,26 @@ object FormatTests extends Suite(m"LIRA format tests"):
          ( t"example.com", t"layered", Tel.Pragma.Reference.Selector.Tag(name) )
 
       test(m"a version-form reference resolves the schema body"):
-        val release = schemaLira(revolution.Semver(0, 1, 0), List(), sign = true)
+        val release = schemaLira(v"0.1.0", List(), sign = true)
 
         resolver(release).bySelector(versioned(0, 1, 0))
         . let(_.data.serialize[Hex]).or(t"")
       . assert(_ == schemaBytes.serialize[Hex])
 
       test(m"a tag-form reference resolves the schema body"):
-        val release = schemaLira(revolution.Semver(0, 1, 0), List(t"stable"), sign = true)
+        val release = schemaLira(v"0.1.0", List(t"stable"), sign = true)
 
         resolver(release).bySelector(tagged(t"stable"))
         . let(_.data.serialize[Hex]).or(t"")
       . assert(_ == schemaBytes.serialize[Hex])
 
       test(m"an absent version answers nothing"):
-        val release = schemaLira(revolution.Semver(0, 1, 0), List(), sign = true)
+        val release = schemaLira(v"0.1.0", List(), sign = true)
         resolver(release).bySelector(versioned(9, 9, 9)).absent
       . assert(_ == true)
 
       test(m"an unsigned release fails verification"):
-        val release = schemaLira(revolution.Semver(0, 1, 0), List(), sign = false)
+        val release = schemaLira(v"0.1.0", List(), sign = false)
 
         capture[Tels.Resolution.Error](resolver(release).bySelector(versioned(0, 1, 0)))
         . reason match
@@ -1377,7 +1378,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
       . assert(_ == true)
 
       test(m"a wrong keyring fails verification"):
-        val release = schemaLira(revolution.Semver(0, 1, 0), List(), sign = true)
+        val release = schemaLira(v"0.1.0", List(), sign = true)
 
         val wrongKeyring =
           _root_.lira.SchemaDelegate(MemoryReleases(List(release)),
@@ -1390,7 +1391,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
       . assert(_ == true)
 
       test(m"a signature the referenced lineage does not serve disagrees"):
-        val release = schemaLira(revolution.Semver(0, 1, 0), List(), sign = true)
+        val release = schemaLira(v"0.1.0", List(), sign = true)
 
         val alien = SchemaSignature.fromDocument
          ( encode(t"tel 1.0\n\nname other\n\ndocument\n  field a String\n").read[Tel],
@@ -1403,7 +1404,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
       . assert(_ == Tels.Resolution.Error.Reason.ReferenceDisagrees)
 
       test(m"a signature-form lookup finds the release serving it"):
-        val release = schemaLira(revolution.Semver(0, 1, 0), List(), sign = true)
+        val release = schemaLira(v"0.1.0", List(), sign = true)
         val components = SchemaSignature.componentHashes(schemaBytes.read[Tel], Tels.Axiom.tels)
         val composed = SchemaSignature.encode(components(0) :: components(1))
 
@@ -1412,7 +1413,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
       . assert(_ == schemaBytes.serialize[Hex])
 
       test(m"end-to-end: a selector reference resolves, composes and caches"):
-        val release = schemaLira(revolution.Semver(0, 1, 0), List(), sign = true)
+        val release = schemaLira(v"0.1.0", List(), sign = true)
         val store = Tels.Resolution.Store.Memory()
 
         val first = stratiform.SchemaResolver.resolve
@@ -1688,9 +1689,9 @@ object FormatTests extends Suite(m"LIRA format tests"):
       . assert(_ == 0)
 
       test(m"a version hint disagreement is advisory only"):
-        val provider = stub(t"beta", List(snapOne), version = Semver(2, 0, 0))
+        val provider = stub(t"beta", List(snapOne), version = v"2.0.0")
         val needy = stub(t"alpha", List(snapTwo), deps = List(
-          Lira.Manifest.Dependency(t"beta", snapOne, version = Semver(1, 0, 0))))
+          Lira.Manifest.Dependency(t"beta", snapOne, version = v"1.0.0")))
 
         Buildpath(List(needy, provider)).validate(t"jvm").size
       . assert(_ == 1)
@@ -1709,7 +1710,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
       . assert(_ == Lira.Error.Reason.VersionRequired)
 
       test(m"a build pin is unpublishable (↯/a.1.18)"):
-        val pinned = stub(t"alpha", List(snapOne), version = Semver(0, 0, 0), deps = List(
+        val pinned = stub(t"alpha", List(snapOne), version = v"0.0.0", deps = List(
           Lira.Manifest.Dependency(t"beta", snapTwo, build = blob(encode(t"pin")))))
 
         capture[Lira.Error](Buildpath.publishable(pinned, List())).reason match
@@ -1718,7 +1719,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
       . assert(identity)
 
       test(m"an unpublished dependency is unpublishable (↯/a.1.19)"):
-        val needy = stub(t"alpha", List(snapOne), version = Semver(0, 0, 0),
+        val needy = stub(t"alpha", List(snapOne), version = v"0.0.0",
           deps = List(Lira.Manifest.Dependency(t"beta", snapTwo)))
 
         capture[Lira.Error](Buildpath.publishable(needy, List())).reason match
@@ -1727,7 +1728,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
       . assert(identity)
 
       test(m"a minor number defying the lineage is unpublishable (↯/a.1.20)"):
-        val wrong = stub(t"alpha", List(snapOne, snapTwo), version = Semver(1, 3, 0))
+        val wrong = stub(t"alpha", List(snapOne, snapTwo), version = v"1.3.0")
 
         capture[Lira.Error](Buildpath.publishable(wrong, List())).reason match
           case Lira.Error.Reason.VersionProjection(_) => true
@@ -1783,14 +1784,14 @@ object FormatTests extends Suite(m"LIRA format tests"):
 
         val manifest = Publication.assign(dev, base, List(base.manifest))
         (manifest.version, manifest.lineage.size)
-      . assert(_ == (Semver(0, 2, 0), 2))
+      . assert(_ == (v"0.2.0", 2))
 
       test(m"an implementation-only change is assigned the next patch version"):
         val base = published()
         val dev = Lira.read(makeRelease(versionOne, List((t"doc/readme.md", t"docs"))))
         val manifest = Publication.assign(dev, base, List(base.manifest))
         (manifest.version, manifest.lineage.size)
-      . assert(_ == (Semver(0, 1, 1), 1))
+      . assert(_ == (v"0.1.1", 1))
 
       test(m"a rigid removal is refused without an explicit major"):
         val base = published()
@@ -1806,7 +1807,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
         val dev = Lira.read(makeRelease(List((t"a/C.class", t"gamma")), List()))
         val manifest = Publication.assign(dev, base, List(base.manifest), forceMajor = true)
         (manifest.version, manifest.lineage.size)
-      . assert(_ == (Semver(0, 2, 0), 1))
+      . assert(_ == (v"0.2.0", 1))
 
       test(m"a used-set closes over replaceable references"):
         val rigid = Atom(t"target", Atom.Class.Rigid,
@@ -2143,7 +2144,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
 
         val manifest = Lira.Manifest(
           module    = t"example-core",
-          version   = revolution.Semver(0, 1, 0),
+          version   = v"0.1.0",
           lineage   = List(snapshot),
           toolchain = List(Lira.Manifest.Tool(t"scala", t"3.9.0")),
           api       = List(Lira.Manifest.Api(t"opaque/1", blob(listing))),
@@ -2281,7 +2282,7 @@ object FormatTests extends Suite(m"LIRA format tests"):
 
         val manifest = Lira.Manifest(
           module      = t"posix",
-          version     = revolution.Semver(0, 1, 0),
+          version     = v"0.1.0",
           lineage     = List(snapshot),
           toolchain   = List(Lira.Manifest.Tool(t"lira", t"0.1")),
           api         = List(Lira.Manifest.Api(t"capability/1", blob(atomsData))),
@@ -2493,8 +2494,8 @@ object FormatTests extends Suite(m"LIRA format tests"):
           payload = Lira.Manifest.Payload(t"brotli", 0L, Lira.Hash(Lira.Hash.Domain.Blob,
               encode(payload))))
 
-      val one = revolution.Semver(0, 1, 0)
-      val two = revolution.Semver(0, 2, 0)
+      val one = v"0.1.0"
+      val two = v"0.2.0"
 
       test(m"tags round-trip through the manifest"):
         val bytes = LiraAssembler.assemble(t"jdk",
