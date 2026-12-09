@@ -474,7 +474,7 @@ object NodeTests extends Suite(m"LIRA node tests"):
         . assert(_ == List(true, true, false, false, false, false, false))
 
         test(m"A record survives rendering and reading, and verifies by its writer alone"):
-          val record = Names.Record.make(name, Semver(1, 2, 3), t"aa"*32, t"bb"*32, t"cc"*32, t"dd"*32,
+          val record = Names.Record.make(name, v"1.2.3", t"aa"*32, t"bb"*32, t"cc"*32, t"dd"*32,
               t"ee"*32, Unset, group, now, team)
 
           val back = Names.Record.parse(record.render)
@@ -485,7 +485,7 @@ object NodeTests extends Suite(m"LIRA node tests"):
         . assert(_ == (true, true, false))
 
         test(m"A record whose text is altered no longer verifies"):
-          val record = Names.Record.make(name, Semver(1, 2, 3), t"aa"*32, t"bb"*32, t"cc"*32, t"dd"*32,
+          val record = Names.Record.make(name, v"1.2.3", t"aa"*32, t"bb"*32, t"cc"*32, t"dd"*32,
               Unset, Unset, group, now, team)
 
           Names.Record.parse(record.render.sub(t"version 1.2.3", t"version 1.2.4"))
@@ -495,15 +495,15 @@ object NodeTests extends Suite(m"LIRA node tests"):
 
         test(m"A name's first release is 1.0.0"):
           toGroup(release(one, List())).version
-        . assert(_ == Semver(1, 0, 0))
+        . assert(_ == v"1.0.0")
 
         test(m"A change outside the API is the next patch"):
           toGroup(release(one, docs(t"first"))).version
-        . assert(_ == Semver(1, 0, 1))
+        . assert(_ == v"1.0.1")
 
         test(m"An addition to the API is the next minor"):
           toGroup(release(two, List())).version
-        . assert(_ == Semver(1, 1, 0))
+        . assert(_ == v"1.1.0")
 
         test(m"A removal is refused unless a major is asked for"):
           capture[Lira.Error](toGroup(release(other, List()))).reason match
@@ -514,7 +514,7 @@ object NodeTests extends Suite(m"LIRA node tests"):
 
         test(m"A removal with --major begins the next major"):
           toGroup(release(other, List()), Names.Intent(major = true)).version
-        . assert(_ == Semver(2, 0, 0))
+        . assert(_ == v"2.0.0")
 
         test(m"--patch refuses a release whose API has changed"):
           val changed = other + List((t"a/D.class", t"delta"))
@@ -526,7 +526,7 @@ object NodeTests extends Suite(m"LIRA node tests"):
           val intent = Names.Intent(onto = Names.Series(1, 1))
           toGroup(release(two, docs(t"second")), intent).version
 
-        . assert(_ == Semver(1, 1, 1))
+        . assert(_ == v"1.1.1")
 
         test(m"--onto refuses a release that would fork the lineage"):
           val intent = Names.Intent(onto = Names.Series(1, 0))
@@ -544,21 +544,21 @@ object NodeTests extends Suite(m"LIRA node tests"):
 
         test(m"The zone derives the version itself, and refuses a record that disagrees"):
           val head: Optional[Text] = g.node.chain(name).last.let(_.id)
-          val record = forged(release(other, docs(t"forged")), Semver(2, 5, 0), head)
+          val record = forged(release(other, docs(t"forged")), v"2.5.0", head)
           val reply = PeerClient.bind(g.url, record)
           (status(reply), reply.let(_.text.contains(t"2.0.1")).or(false))
 
         . assert(_ == (400, true))
 
         test(m"A record that does not name the chain's head is a conflict"):
-          val record = forged(release(other, docs(t"stale")), Semver(2, 0, 1), Unset)
+          val record = forged(release(other, docs(t"stale")), v"2.0.1", Unset)
           status(PeerClient.bind(g.url, record))
 
         . assert(_ == 409)
 
         test(m"The chain is the zone's releases in order"):
           g.node.chain(name).map(_.version)
-        . assert(_ == List(Semver(1, 0, 0), Semver(1, 0, 1), Semver(1, 1, 0), Semver(2, 0, 0), Semver(1, 1, 1)))
+        . assert(_ == List(v"1.0.0", v"1.0.1", v"1.1.0", v"2.0.0", v"1.1.1"))
 
         test(m"A lost index is rebuilt from the records"):
           java.nio.file.Files.delete:
@@ -575,16 +575,16 @@ object NodeTests extends Suite(m"LIRA node tests"):
         test(m"A name resolves through the parent zone, the latest release by default"):
           val view = local.view(name)
 
-          (view.resolve(Semver(1, 1, 0)).let(_.record.zone), view.resolve(Unset).let(_.record.version))
+          (view.resolve(v"1.1.0").let(_.record.zone), view.resolve(Unset).let(_.record.version))
 
-        . assert(_ == (group, Semver(2, 0, 0)))
+        . assert(_ == (group, v"2.0.0"))
 
         test(m"The release a name resolves to is fetched through the parent and is what it says"):
-          val record = local.view(name).resolve(Semver(1, 1, 1)).let(_.record).or(panic(m"unresolved"))
+          val record = local.view(name).resolve(v"1.1.1").let(_.record).or(panic(m"unresolved"))
           val bytes = Publishing.file(record, local.fetch(record.manifestKey), local.fetch(record.envelopeKey))
           Lira.read(bytes).manifest.version
 
-        . assert(_ == Semver(1, 1, 1))
+        . assert(_ == v"1.1.1")
 
         val mine = Publishing.local(local, release(other, docs(t"mine")), name, Names.Intent())
 
@@ -592,16 +592,16 @@ object NodeTests extends Suite(m"LIRA node tests"):
           (mine.version, mine.zone, mine.base == g.node.chain(name).last.let(_.id), local.chain(name).size,
               g.node.chain(name).size)
 
-        . assert(_ == (Semver(2, 0, 1), Unset, true, 1, 5))
+        . assert(_ == (v"2.0.1", Unset, true, 1, 5))
 
         test(m"The local release resolves, undiverged, until the outer zone moves"):
-          local.view(name).resolve(Semver(2, 0, 1)).let { resolution => (resolution.record.id, resolution.diverged) }
+          local.view(name).resolve(v"2.0.1").let { resolution => (resolution.record.id, resolution.diverged) }
         . assert(_ == (mine.id, false))
 
         val theirs = toGroup(release(other, docs(t"theirs")))
 
         test(m"When the outer zone binds the same version later, the later binding wins, flagged"):
-          local.view(name).resolve(Semver(2, 0, 1)).let: resolution =>
+          local.view(name).resolve(v"2.0.1").let: resolution =>
             (resolution.record.id, resolution.displaced.let(_.id))
 
         . assert(_ == (theirs.id, mine.id))
@@ -610,7 +610,7 @@ object NodeTests extends Suite(m"LIRA node tests"):
 
         test(m"The next local release is graded against the outer zone's later one"):
           again.version
-        . assert(_ == Semver(2, 0, 2))
+        . assert(_ == v"2.0.2")
 
         def promote(record: Names.Record): (Names.Record, Boolean) =
           Publishing.promote
@@ -623,10 +623,10 @@ object NodeTests extends Suite(m"LIRA node tests"):
           (promoted(0).version, promoted(1), promoted(0).manifest == again.manifest, promoted(0).zone,
               promoted(0).verifies(team.publicKey))
 
-        . assert(_ == (Semver(2, 0, 2), false, true, group, true))
+        . assert(_ == (v"2.0.2", false, true, group, true))
 
         test(m"A promoted release is no divergence"):
-          local.view(name).resolve(Semver(2, 0, 2)).let { resolution => (resolution.record.id, resolution.diverged) }
+          local.view(name).resolve(v"2.0.2").let { resolution => (resolution.record.id, resolution.diverged) }
         . assert(_ == (again.id, false))
 
         test(m"Promoting it again changes nothing"):
@@ -637,7 +637,7 @@ object NodeTests extends Suite(m"LIRA node tests"):
           val moved = promote(mine)
           (moved(0).version, moved(1), moved(0).payload == mine.payload, moved(0).manifest == mine.manifest)
 
-        . assert(_ == (Semver(2, 0, 3), true, true, false))
+        . assert(_ == (v"2.0.3", true, true, false))
 
         // The zone of three nodes: a name is bound by a majority's votes (design/naming.md §4).
         val shared = t"example.org/library"
@@ -671,7 +671,7 @@ object NodeTests extends Suite(m"LIRA node tests"):
 
         test(m"Any member takes the next publication"):
           (toZone(b, release(one, docs(t"from b"))).version, chains.distinct.size)
-        . assert(_ == (Semver(1, 0, 1), 1))
+        . assert(_ == (v"1.0.1", 1))
 
         test(m"A proposer that has been outbid bids again, higher"):
           val head: Optional[Text] = a.node.chain(shared).last.let(_.id)
@@ -679,7 +679,7 @@ object NodeTests extends Suite(m"LIRA node tests"):
           b.node.promise(shared, head, Names.Ballot(40, stranger.fingerprint))
           (toZone(a, release(one, docs(t"outbid"))).version, chains.distinct.size)
 
-        . assert(_ == (Semver(1, 0, 2), 1))
+        . assert(_ == (v"1.0.2", 1))
 
         // Nodes are stopped and started here rather than inside a test: starting one needs the
         // supervisor.
@@ -691,7 +691,7 @@ object NodeTests extends Suite(m"LIRA node tests"):
 
         test(m"A majority is enough, and the node that missed it catches up by anti-entropy"):
           (minor, behind, c.node.chain(shared).size)
-        . assert(_ == (Semver(1, 1, 0), 3, 4))
+        . assert(_ == (v"1.1.0", 3, 4))
 
         b.stop()
         c.stop()
@@ -733,7 +733,7 @@ object NodeTests extends Suite(m"LIRA node tests"):
 
         test(m"After which the next publication goes through"):
           toZone(c, release(two, docs(t"the next"))).version
-        . assert(_ == Semver(1, 1, 2))
+        . assert(_ == v"1.1.2")
 
         test(m"A pin is a name, a version and a manifest's hash; other lines are not read"):
           val text = t"local 1\npin example.com/library:1.7.3 ${t"ab"*32}\npin example.com/other ../other\nstore /tmp\n"
@@ -746,13 +746,13 @@ object NodeTests extends Suite(m"LIRA node tests"):
           val dev = release(one, docs(t"unpublished"))
           val ingested = store.ingest(Fixtures.bytes(one, docs(t"unpublished")))
 
-          val pin = Names.Pin(name, Semver(1, 7, 3), ingested.manifestHex)
+          val pin = Names.Pin(name, v"1.7.3", ingested.manifestHex)
           Lira.read(Publishing.pinned(store, pin)).manifest.payload.hash == dev.manifest.payload.hash
 
         . assert(identity)
 
         test(m"A pin to a release the store lacks is an error"):
-          capture[NodeError](Publishing.pinned(tempStore(), Names.Pin(name, Semver(1, 7, 3), t"ab"*32))).detail
+          capture[NodeError](Publishing.pinned(tempStore(), Names.Pin(name, v"1.7.3", t"ab"*32))).detail
         . assert(_.contains(t"not in the store"))
 
         test(m"The parent line may give the parent zone an alias"):

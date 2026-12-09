@@ -285,7 +285,8 @@ object Tests extends Suite(m"LIRA tool tests"):
       . assert(_ == flags.size)
 
       test(m"No flag shares a name with a subcommand"):
-        flags.map(_.name).to[Set].intersect(subcommands.map(_.name).to[Set]).size
+        val commandNames: List[Text] = subcommands.map(_.name)
+        flags.map(_.name).count { name => commandNames.exists(_ == name) }
       . assert(_ == 0)
 
       test(m"The three groups of design/tool.md §5, and the node's, are all used"):
