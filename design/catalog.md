@@ -159,9 +159,9 @@ tables, CA trust roots, the MIME database.
 | `build` (`build.schema.tel`) | The build-file schema, registered locally; publishable as a `tels/2` module |
 | `lira-inputs` | Planned: the input-closure document whose digest is the `inputs/1` source scheme (builds.md §3.1 addendum) |
 | `tool` (`tool.schema.tel`) | Tool descriptors, extracted at publish (builds.md §14.3); registered; worked instance `scalac.tool.tel` |
-| `local` (`local.schema.tel`) | The per-checkout and user-global local file (fury.md §11); draft |
-| `lock` (`lock.schema.tel`) | `build.lock`: Release records with proofs per (coordinate, selector) (fury.md §12); draft |
-| `registry` (`registry.schema.tel`) | `registry.tel`, this catalog's machine-readable form (fury.md §7); draft |
+| `local` (`local.schema.tel`) | The per-checkout and user-global local file (Fury's `fury.md` §11); draft |
+| `lock` (`lock.schema.tel`) | `build.lock`: Release records with proofs per (coordinate, selector) (Fury's `fury.md` §12); draft |
+| `registry` (`registry.schema.tel`) | `registry.tel`, this catalog's machine-readable form (Fury's `fury.md` §7); draft |
 
 ## Overloaded words, disambiguated
 

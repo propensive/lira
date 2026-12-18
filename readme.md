@@ -60,10 +60,12 @@ Focus languages: **Scala**, **Kotlin**, **TypeScript**, **Rust**; also Java and 
   cache and retention, the command surface, and node roles.
 - [`design/node.md`](design/node.md) — the `lira` node: zones, self-verifying object keys, the
   set trie, operator-signed admission, quorum writes, gossip and anti-entropy, delegation.
-- [`design/fury.md`](design/fury.md) — the Fury build tool: its shape (engine, daemon, swarm,
-  web interface), the decisions taken, and the ladder of increments by which it grows.
-- [`design/fever.md`](design/fever.md) — Fever, the Scala compiler service Fury delegates to:
-  one release per Scala version, the tool contract it implements, and the LSP.
+
+The build tool that consumes and produces `.lira` files is
+[Fury](https://github.com/propensive/fury), with [Fever](https://github.com/propensive/fever)
+as its Scala compiler service. Each keeps its design in its own repository:
+[`fury.md`](https://github.com/propensive/fury/blob/main/doc/fury.md) and
+[`fever.md`](https://github.com/propensive/fever/blob/main/doc/fever.md).
 
 Status: specification and implementation in progress. The language-blind core — container,
 compatibility algebra, buildpath validation, signing, and canonical derivative artifacts — is

@@ -229,7 +229,7 @@ marked † were the non-recommended option, chosen deliberately.
 
 - Structured bodies as BinTEL under a `lira-node` schema, replacing the hand-rendered TEL text.
 - TLS between nodes: certificates bound to node keys (a self-signed certificate whose
-  fingerprint the node signs, pinned by clients), as fury.md §8 intends for the swarm.
+  fingerprint the node signs, pinned by clients), as Fury's `fury.md` §8 intends for the swarm.
 - The plain entry point for `serve` outside Ethereal (§8).
 - The `listen` address: the listener currently binds all interfaces when not loopback.
 - Upward publishing of a set. What the naming layer records about an object's zone is answered

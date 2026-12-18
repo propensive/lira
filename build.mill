@@ -150,7 +150,7 @@ object settings:
     mvn"dev.propensive:telekinesis-jvm:$soundness",          // httpBackends.javaNetHttp
     mvn"dev.propensive:urticose-core:$soundness")            // HttpUrl
 
-  // The `lira.tool` contract is built on anthology's types (fury.md §6).
+  // The `lira.tool` contract is built on anthology's types (Fury's fury.md §6).
   def anthologyDeps(soundness: String) = Seq(
     mvn"dev.propensive:anthology-core:$soundness",           // Format, Universe, Edge, Toolchain
     mvn"dev.propensive:anthology-scala:$soundness")          // Scalac and its driver
@@ -378,8 +378,8 @@ object lira extends Project:
     def scalacPluginMvnDeps = Task(Seq(mvn"dev.propensive:beneficence-plugin:${deps.soundness()}"))
     def finalMainClass = "lira.runTests"
 
-  // The plugin contract (`src/tool`, package `lira.tool`; builds.md §14.3, fury.md §6): the
-  // descriptor, invocation and outcome types a tool implements, built on anthology's forms.
+  // The plugin contract (`src/tool`, package `lira.tool`; builds.md §14.3, Fury's fury.md §6):
+  // the descriptor, invocation and outcome types a tool implements, built on anthology's forms.
   // Published as `dev.propensive:lira-tool`, the host contract both Fury (which loads tools
   // against it) and every tool, Fever first, compile against; each is in its own repository.
   object tool extends Component(library), Publishing:

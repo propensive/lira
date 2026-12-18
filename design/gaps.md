@@ -3,7 +3,7 @@
 The open items of the build tool design, tiered by how designed they already are. A
 living checklist: items move up as they are worked, and off as they land. Section
 references are to [`builds.md`](builds.md) unless qualified. Last revised alongside the
-Fury/Fever design round ([`fury.md`](fury.md) §13).
+Fury/Fever design round ([`fury.md`][fury] §13).
 
 ## 1. Designed — awaiting spec-side application
 
@@ -51,21 +51,21 @@ Statements exist; the `dts.md`-pattern documents do not:
   environment) has no syntax; debugger attach is still inexpressible. Gates the rest
   of the deployment round.
 - ~~**Artifact selection**~~ — decided: every `artifact` line is named and selection is
-  by name only, with no host default ([`fury.md`](fury.md) §12); `build.schema.tel`
+  by name only, with no host default ([`fury.md`][fury] §12); `build.schema.tel`
   updated; `build.tel`'s specimen artifacts to be named.
-- ~~**The precedence order**~~ — written as one list in [`fury.md`](fury.md) §11, with
+- ~~**The precedence order**~~ — written as one list in [`fury.md`][fury] §11, with
   the layer-legality rule and the one-role-per-file allocation; awaiting application to
   builds.md §9.1.
-- **`local.tel` completion** — designed in [`fury.md`](fury.md) §11: `pin`, `store`,
+- **`local.tel` completion** — designed in [`fury.md`][fury] §11: `pin`, `store`,
   `budget`, the user-global file's role, `local.schema.tel` drafted at the repo root;
-  raw local tool paths deferred with local binaries (fury.md §6). Awaiting the worked
+  raw local tool paths deferred with local binaries (Fury's `fury.md` §6). Awaiting the worked
   file and the schema's registration.
 - **Environment deltas** — the schema's `Environment` record holds only an address
   override; deploy deltas, given deltas, and the staging-mock worked example remain
   (original open items 5–7/10), with `serve` → `api` extraction details and the
   `service database` given semantics.
 - ~~**Command arguments**~~ — decided: declared named arguments only, no passthrough
-  tail, option arguments by explicit declaration ([`fury.md`](fury.md) §12); schema
+  tail, option arguments by explicit declaration ([`fury.md`][fury] §12); schema
   updated.
 - **Multi-parent `assemble`** — repeatable-with-paths, deferred until a real example
   lands (§15.1); the static layer-disjointness lint comes with it.
@@ -87,7 +87,7 @@ Statements exist; the `dts.md`-pattern documents do not:
 
 ## 4. Genuinely untouched
 
-- **`build.lock`** — designed in [`fury.md`](fury.md) §12: content (dependency, tool,
+- **`build.lock`** — designed in [`fury.md`][fury] §12: content (dependency, tool,
   component and host resolutions with proofs and STH), the stale-lock rule, `--update`,
   `--lock`; `lock.schema.tel` drafted. Awaiting the worked file.
 - **The publishing workflow** — now designed in [`naming.md`](naming.md): the publish
@@ -96,28 +96,28 @@ Statements exist; the `dts.md`-pattern documents do not:
   parent, quorum commit with certificates, promotion, and hash pins. Still open there:
   the public zone's DNS rules and transparency log, multi-module publication ordering
   (co-publication, §5 question 4), and LTS streams.
-- **`registry.tel`** (formerly `universes.tel`) — designed in [`fury.md`](fury.md) §7:
+- **`registry.tel`** (formerly `universes.tel`) — designed in [`fury.md`][fury] §7:
   one document, sibling `.tool.tel` descriptors, published layers for extension;
   `registry.schema.tel` drafted. Awaiting the content transcribed from
   [`catalog.md`](catalog.md).
 - **Diagnostics as a design surface** — validity failures are rich judgments (which
   rule, which cell, which missing guarantee); the reporting model is unspecified.
 - **Codegen** — decided for form-changing edges: declared with `generate <tool>`,
-  verified against form-based resolution, outputs as store trees ([`fury.md`](fury.md)
+  verified against form-based resolution, outputs as store trees ([`fury.md`][fury]
   §12); same-form edges (annotation processors) excluded for now and still open.
-- **Remote sharing of the store** — the swarm ([`fury.md`](fury.md) §8) covers a
+- **Remote sharing of the store** — the swarm ([`fury.md`][fury] §8) covers a
   user's own machines: memo hits on any member are hits. Team caches and build farms
   beyond a swarm remain undesigned; input-hash lookup (§3.1 addendum) joins the online
   service's query list beside the commit reverse-lookup.
 - ~~**The build tool ↔ `lira` CLI relationship**~~ — decided: three binaries (`lira`,
   `fury`, `fever`) sharing library code, each in its own repository
-  ([`fury.md`](fury.md), [`fever.md`](fever.md)).
+  ([`fury.md`][fury], [`fever.md`][fever]).
 - **The `lira.tool` trait in earnest** — its home (the `lira-tool` module), base
-  (anthology's types) and carrier (BinTEL) are decided ([`fury.md`](fury.md) §6,
-  [`fever.md`](fever.md) §3); the Scala surface, descriptor extraction and the uses
+  (anthology's types) and carrier (BinTEL) are decided ([`fury.md`][fury] §6,
+  [`fever.md`][fever] §3); the Scala surface, descriptor extraction and the uses
   return path's file mechanics land at ladder step 5.
 - ~~**Incremental correctness mechanics**~~ — moot: compiles are cold and tools hold
-  no incremental state ([`fury.md`](fury.md) §4); reopens only if incremental
+  no incremental state ([`fury.md`][fury] §4); reopens only if incremental
   compilation is ever adopted.
 
 ## 5. Verification debt
@@ -130,5 +130,8 @@ Statements exist; the `dts.md`-pattern documents do not:
 - **The two leak-checks** — does anything tempt `project` or `topology` into the
   format? (§5 question 2; §10.4.)
 - ~~**The `.gitignore` question**~~ — decided: at the self-hosting step the specimen
-  moves under `design/` and the root `local.tel` is gitignored ([`fury.md`](fury.md)
+  moves under `design/` and the root `local.tel` is gitignored ([`fury.md`][fury]
   §11).
+
+[fury]: https://github.com/propensive/fury/blob/main/doc/fury.md
+[fever]: https://github.com/propensive/fever/blob/main/doc/fever.md

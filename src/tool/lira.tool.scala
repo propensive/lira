@@ -40,13 +40,13 @@ import anthology.Artifact
 // `lira.tool.Tool` while the package itself stays a single segment.
 object tool:
 
-  // The plugin contract (builds.md §14.3; fury.md §6; fever.md §3): what a tool tells the build
-  // tool about itself, and what one invocation of it exchanges. The information model is
-  // tool.schema.tel's, verbatim — a descriptor is the data `tool.tel` is extracted from at
-  // publish — and the invocation and outcome are BinTEL documents, so that the same payload
-  // crosses a method call, a UNIX socket to a tool daemon, or the swarm channel unchanged. Forms
-  // are anthology's `Artifact`s: the contract is built on anthology's types rather than
-  // duplicating them (fury.md §6), at the accepted cost of a Scala-oriented dependency for now.
+  // The plugin contract (builds.md §14.3; Fury's fury.md §6; Fever's fever.md §3): what a tool
+  // tells the build tool about itself, and what one invocation of it exchanges. The information
+  // model is tool.schema.tel's, verbatim — a descriptor is the data `tool.tel` is extracted from at
+  // publish — and the invocation and outcome are BinTEL documents, so that the same payload crosses
+  // a method call, a UNIX socket to a tool daemon, or the swarm channel unchanged. Forms are
+  // anthology's `Artifact`s: the contract is built on anthology's types rather than duplicating
+  // them (Fury's fury.md §6), at the accepted cost of a Scala-oriented dependency for now.
   //
   // This is the skeleton the ladder's step 0 establishes; step 5 fills it in with the BinTEL
   // codecs and the first implementation (Fever's `scalac` edges). One evolution rule from day
@@ -93,7 +93,7 @@ object tool:
 
   // The accumulated context of one step, exchanged as a BinTEL document: input trees by form and
   // context cells by universe are named by their store hashes — nothing but hashes ever crosses a
-  // process boundary (fury.md §1) — with the merged tool and edge settings and the cell.
+  // process boundary (Fury's fury.md §1) — with the merged tool and edge settings and the cell.
   case class Invocation
     ( edge:     Text,
       inputs:   Map[Text, Text],
