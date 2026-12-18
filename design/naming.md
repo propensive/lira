@@ -266,7 +266,7 @@ release is then simply that version resolving with the pin removed. `lira resolv
 `lira fetch` read `local.tel` in the working directory and say when a pin answered.
 
 A pin is satisfied **from the store alone** (`lira add` the file first): it stands for a build
-this checkout already has. It is the `pin` record of [`fury.md`](fury.md) §11 with a hash as its
+this checkout already has. It is the `pin` record of [`fury.md`][fury] §11 with a hash as its
 origin; pins whose origin is a path or a commit are Fury's to read and are passed over here. A
 release built against a pin is unpublishable until the pin is lifted (↯/a.1.18), with no new
 rule — recording the build pin in a dependent's manifest is the build tool's part, and is not
@@ -388,3 +388,5 @@ is the record of where the design stands, not a claim that it is settled.
   a machine with no admission records has a `local` zone with no id, so its records name no
   zone; publishing into `local` in process while `lira serve` runs on the same store is not
   coordinated; and a node rebuilds a chain's index by reading every record it holds.
+
+[fury]: https://github.com/propensive/fury/blob/main/doc/fury.md
