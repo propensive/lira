@@ -10,8 +10,8 @@ additive to it. Naming is designed in [`naming.md`](naming.md).
 The base layer is deliberately the easiest thing there is to replicate. A zone's state is a
 grow-only set of self-verifying objects: merge is union, two sides of a partition reconcile by
 each pulling what the other has, and no ordering machinery is needed. The one piece of state
-with real conflict semantics — who belongs to the zone — is an operator-signed two-phase set
-(§4). Everything else is a consequence.
+with real conflict semantics — who belongs to the zone — is a two-phase set signed by the
+zone's key (§4). Everything else is a consequence.
 
 ## 1. Zones
 
@@ -25,7 +25,7 @@ special-cased as "local".
 Objects are zone-agnostic — the same hash is the same object everywhere — so publishing *into* a
 zone decides only where the bytes are replicated and visible. A later publication upward (an
 object re-`PUT` into the parent zone by a writer for it) is the same operation at the next
-level; conflict resolution between versions and zones belongs to naming (naming.md §5, §6).
+level; how streams in different zones relate belongs to naming (naming.md §5, §6).
 
 ## 2. Objects and keys
 
@@ -83,18 +83,26 @@ never the tiers.
 Three kinds of ML-DSA-65 key, all fingerprinted by `lira/1:key` (spec §15.3) and written as hex:
 
 - a **node key**, generated on first `serve`, identifying a member of a zone;
-- **operator keys**, named in node configuration, which sign admission records;
+- the **zone's key**, whose public half is named in node configuration and which signs
+  admission records. It is the zone's root: nothing a node holds can stand in for it, so its
+  private half is needed only to admit or retire a node and can be kept offline;
 - **writer keys**, named in node configuration, which may publish into the zone. A writer need
   not be a node: a CI job holds a writer key and publishes into the zone it shares with its
   user, without stable identity or uptime.
 
-The **admitted set** is a two-phase set of operator-signed records, `admit` (node fingerprint,
-public key) and `retire` (fingerprint), each the exact bytes of a keyword-led body signed by an
-operator and identified by the `lira/1:admission` hash of those bytes. Its members are the
-admitted nodes not since retired; a retired node may be re-admitted by a later record. The
-**zone's identity is the id of its genesis record** — the one `admit` naming no zone; every
-later record names it — so a zone is self-certifying, needs no registry, and records of one
-zone never merge into another. Nodes accept only records signed by their configured operators.
+The **admitted set** is a two-phase set of records signed by the zone's key, `admit` (node
+fingerprint, public key) and `retire` (fingerprint), each the exact bytes of a keyword-led body
+and identified by the `lira/1:admission` hash of those bytes. Its members are the admitted
+nodes not since retired; a retired node may be re-admitted by a later record. The **zone's
+identity is the fingerprint of its key**, which every record names — so a zone is
+self-certifying, needs no registry, and records of one zone never merge into another. It is
+also the one thing anyone outside the zone needs in order to trust it: the key vouches for the
+nodes, and the nodes for what the zone accepts. Nodes accept only records their configured zone
+key signed.
+
+**A zone that names no key is its one node's own**: that node's key is the zone's, its
+fingerprint is the zone's identity, and nobody is admitted. This is every machine's `local`
+zone, and the simplest zone anyone can serve.
 
 The admitted set is the **quorum denominator** (§5). Gossip (§6) carries endpoints and liveness,
 never authority: adding a machine is `lira node admit`, and nothing a peer says can change the
@@ -168,7 +176,7 @@ listen 0.0.0.0 7471
 advertise https://a.example:7471
 key node.key
 seed https://b.example:7471
-operator keys/alice.pub
+zone keys/zone.pub
 writer keys/ci.pub
 parent https://public.example:7471 <zone-id> public
 put-timeout 10s   gossip-interval 15s   sync-interval 60s   max-object 268435456
@@ -177,11 +185,13 @@ put-timeout 10s   gossip-interval 15s   sync-interval 60s   max-object 268435456
 Paths resolve against the file's directory; the admitted set lives beside it as `admission.tel`.
 
 - `lira serve [--config <file>]` — run as a node, foreground; generates the node key on first
-  use and refuses to start until an operator has admitted it.
+  use and, where the configuration names a zone key, refuses to start until that key has
+  admitted it.
 - `lira sync <url> [--config <file>]` — one-shot anti-entropy into the local store.
-- `lira node admit <public-key-file> --operator <key-file>` / `lira node retire <fingerprint>
-  --operator <key-file>` / `lira node ls` — the admitted set.
-- `lira key gen <file>` — a key pair (`<file>`, `<file>.pub`) for a node, operator or writer.
+- `lira node admit <public-key-file> --zone-key <key-file>` / `lira node retire <fingerprint>
+  --zone-key <key-file>` / `lira node ls` — the admitted set. The key must be the one the
+  configuration's `zone` line names.
+- `lira key gen <file>` — a key pair (`<file>`, `<file>.pub`) for a node, a zone or a writer.
 - `lira publish <file> [--to <url>] [--writer <key-file>]` — put a file into a node's zone as one
   `lira/1:blob` object and print its key. The node defaults to the configured parent and the
   writer key to the node's own, which the receiving node must name as a `writer`. A 503 (§5) is
@@ -220,7 +230,9 @@ marked † were the non-recommended option, chosen deliberately.
 10. This document, with this log, is the record; tool.md points here.
 11. The trie covers the zone's published set only (§3).
 12. One model all the way down: a per-computer instance is a one-node zone (§1).
-13. A zone's identity is the id of its genesis admit record (§4).
+13. A zone's identity is the fingerprint of its key, which signs the admitted set; a zone
+    naming no key is its one node's own (§4; naming.md decision 17). This supersedes operator
+    keys and the genesis record's id.
 14. Delegation to the parent is a cached read path; upward publishing is `lira publish`, one
     object at a time (§7, §8). Publishing and promoting a *named* release is naming.md's (§4, §5
     there).

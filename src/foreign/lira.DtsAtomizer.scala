@@ -34,6 +34,7 @@ package lira
 
 import anticipation.*
 import gossamer.*
+import murmuration.to
 import xenophile.*
 import rudiments.*
 import symbolism.*
@@ -41,7 +42,7 @@ import vacuous.*
 
 // The canonical encoding writes an explicit element count before every folded sequence, so
 // `List#size` is genuinely required here; the lists are declaration-sized.
-import denominative.dysasymptotics.linearSize
+import proscenium.dysasymptotics.linearSize
 import denominative.{Ordinal, size}
 import rudiments.sortingAlgorithms.timsort
 

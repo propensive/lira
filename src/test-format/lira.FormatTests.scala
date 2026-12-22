@@ -33,6 +33,7 @@
 package lira
 
 import scala.language.unsafeNulls
+import murmuration.to
 import revolution.v
 
 import anticipation.*
@@ -49,7 +50,7 @@ import vacuous.*
 
 import scala.unsafeExceptions.canThrowAny
 import denominative.*
-import denominative.dysasymptotics.{linearAccess, linearSize}
+import proscenium.dysasymptotics.{linearAccess, linearSize}
 import rudiments.sortingAlgorithms.timsort
 
 import monotonous.*
@@ -57,6 +58,9 @@ import strategies.throwUnsafely
 import errorDiagnostics.stackTracesDiagnostics
 import alphabets.hexLowerCase
 import Tel.given
+
+// Test fixtures are a few entries long.
+import proscenium.dysasymptotics.linearEdit
 
 object FormatTests extends Suite(m"LIRA format tests"):
   // The pinned serialization of the two-blob stream `["a", "bc"]` (golden bytes of §8.2):
@@ -329,6 +333,77 @@ object FormatTests extends Suite(m"LIRA format tests"):
         val result = Lira.Payload.decompress(compressed, stream.length.toLong, Lira.Payload.hash(stream))
         result.serialize[Hex] == stream.serialize[Hex]
       . assert(identity)
+
+      // §8.1: what is stored is an arrangement of the stream, in any order.
+      def concat(left: Data, right: Data): Data =
+        val buffer = Array.allocate[Byte](left.length + right.length)
+        System.arraycopy(Array.unsafeJvm(left), 0, buffer.raw, 0, left.length)
+        System.arraycopy(Array.unsafeJvm(right), 0, buffer.raw, left.length, right.length)
+        Array.freeze(buffer)
+
+      def blobHash(data: Data): Data = Lira.Hash(Lira.Hash.Domain.Blob, data).bytes
+      def hex(data: Data): Text = data.serialize[Hex]
+      val one = encode(t"payload blob one")
+      val two = encode(t"and blob two")
+      val inOrder = Blob.compare(blobHash(one), blobHash(two)) < 0
+      val low = if inOrder then one else two
+      val high = if inOrder then two else one
+      val backwards = concat(BlobStream.write(List(high)), BlobStream.write(List(low)))
+      val length = stream.length.toLong
+      val declared = Lira.Payload.hash(stream)
+
+      test(m"a payload stored out of hash order yields the canonical stream"):
+        val result = Lira.Payload.decompress(Lira.Payload.compress(backwards), length, declared)
+        (hex(backwards) != hex(stream), hex(result) == hex(stream))
+
+      . assert(_ == (true, true))
+
+      test(m"a payload storing one record twice is an ↯/a.1.3 error"):
+        val twice = concat(backwards, BlobStream.write(List(high)))
+        val compressed = Lira.Payload.compress(twice)
+        val size = twice.length.toLong
+        val error = capture[Lira.Error](Lira.Payload.decompress(compressed, size, declared))
+
+        error.reason match
+          case Lira.Error.Reason.InvalidBlobStream(_) => true
+          case _                                      => false
+
+      . assert(identity)
+
+      // Records sharing content, and others sharing none with them or with each other.
+      val prose = t"the quick brown fox jumps over the lazy dog; "*8
+      val like1 = encode(t"${prose}first")
+      val like2 = encode(t"${prose}second")
+      val units = List(t"0-", t"1+", t"2=", t"3_", t"4:", t"5/", t"6~", t"7!")
+      val mixed = like1 :: like2 :: units.map: unit => encode(unit*60)
+
+      test(m"an arrangement is the stream's records, the same whatever order they are given in"):
+        val arranged = BlobStream.arrange(mixed)
+        val written = BlobStream.write(mixed)
+        val restored = hex(BlobStream.canonical(arranged)) == hex(written)
+        val stable = hex(arranged) == hex(BlobStream.arrange(mixed.reverse))
+        (restored, stable, arranged.length == written.length)
+
+      . assert(_ == (true, true, true))
+
+      test(m"an arrangement puts a record beside the one it shares content with"):
+        val sorted = BlobStream.read(BlobStream.write(mixed)).blobs
+        val order = Arrangement.order(sorted).map: blob => hex(blob.data)
+        val pair = Set(hex(like1), hex(like2))
+        val together = order.zip(order.skip(1)).exists: (left, right) => Set(left, right) == pair
+        (order.size, together)
+
+      . assert(_ == (10, true))
+
+      test(m"an assembled file declares the canonical stream's hash, and reads back in hash order"):
+        val shared = t"shared content of every class; "*6
+        val paths = List(t"a/One.class", t"a/Two.class", t"a/Three.class")
+        val lira = Fixtures.release(paths.map { path => (path, t"$shared$path") }, List())
+        val payload = lira.manifest.payload
+        val read = Lira.Payload.decompress(lira.compressed, payload.length, payload.hash)
+        (payload.hash == Lira.Payload.hash(read), BlobStream.read(read).blobs.size)
+
+      . assert(_ == (true, 5))
 
       test(m"a payload longer than declared is an ↯/a.1.2 error"):
         val compressed = Lira.Payload.compress(stream)

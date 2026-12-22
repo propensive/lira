@@ -225,20 +225,22 @@ class SetTrie
       val leaf = Node.leaf(key)
       val newRoot = SetTrie.insert(root, leaf, 0)
 
-      type Index = Map[Text, Node]
+      type Found = List[(Text, Node)]
 
-      // Index the nodes on the new path (and the pushed-down leaf's new branches).
-      def collect(node: Optional[Node], map: Index): Index = node match
-        case Unset => map
+      // The nodes on the new path (and the pushed-down leaf's new branches) that the index lacks.
+      def collect(node: Optional[Node], found: Found): Found = node match
+        case Unset => found
 
         case node: Node =>
-          if map.defines(node.hex) then map else node match
-            case Node.Leaf(_, _) => map.define(node.hex, node)
+          if index.defines(node.hex) || found.exists(_(0) == node.hex) then found else node match
+            case Node.Leaf(_, _) => (node.hex, node) :: found
 
             case Node.Branch(children, _) =>
-              children.fold(map.define(node.hex, node)) { (map, child) => collect(child, map) }
+              children.fold((node.hex, node) :: found) { (found, child) => collect(child, found) }
 
-      new SetTrie(newRoot, collect(newRoot, index))
+      // The index is a frozen map, which is copied whole to be added to: once for an insertion,
+      // whatever the length of the path.
+      new SetTrie(newRoot, index + collect(newRoot, List()).to[Map])
 
   // Persistence under the store (design/node.md §3): `set/root` names the root; branches live
   // content-addressed under `set/nodes/`, leaves (as key text) under `set/leaves/`. The leaves

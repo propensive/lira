@@ -269,8 +269,8 @@ object Tests extends Suite(m"LIRA tool tests"):
          lira.Publish, lira.Fetch, lira.Resolve, lira.Promote)
 
       val flags = List[Flag](lira.Major, lira.Budget, lira.DeltaBlob, lira.Output, lira.Realm,
-        lira.Classpath, lira.Only, lira.Owner, lira.Config, lira.Operator, lira.To, lira.From,
-        lira.Writer, lira.Zone, lira.Onto, lira.Patch)
+        lira.Classpath, lira.Only, lira.Owner, lira.Config, lira.ZoneKey, lira.To, lira.From,
+        lira.Writer, lira.Zone, lira.Stream, lira.Fork, lira.Patch)
 
       test(m"Every subcommand belongs to a command group"):
         subcommands.count(_.group.absent)
@@ -416,6 +416,45 @@ object Tests extends Suite(m"LIRA tool tests"):
         val rendered = DeltaFile.Header(t"Ab12", t"brotli", 24, 16777216, 1234L).render
         DeltaFile.Header.parse(rendered)
       . assert(_ == DeltaFile.Header(t"Ab12", t"brotli", 24, 16777216, 1234L))
+
+      // increment.md §8: a changed record is paired with the base record most like it, whatever
+      // either is called.
+      val prose = t"a class whose compiled form is long enough to be told from any other; "*12
+      val other = t"quite different content, which shares nothing with the first at all; "*12
+      val api = List((t"a/Api.class", t"the interface"))
+      val unchanged = (t"a/Other.class", other)
+      val before = Fixtures.release(api, List((t"a/Old.class", t"$prose one"), unchanged))
+      val after = Fixtures.release(api, List((t"b/Renamed.class", t"$prose two"), unchanged))
+
+      def blobHash(content: Text): Data =
+        Lira.Hash(Lira.Hash.Domain.Blob, utf8Codepage.encoded(content)).bytes
+
+      def blobs(lira: Lira): Blobstore =
+        val payload = lira.manifest.payload
+        BlobStream.read(Lira.Payload.decompress(lira.compressed, payload.length, payload.hash))
+
+      def ordinal(store: Blobstore, content: Text): Int =
+        val hash = blobHash(content)
+        store.blobs.where { blob => Blob.compare(blob.hash, hash) == 0 }.let(_.n0).or(-1)
+
+      test(m"A renamed and edited file is paired with what it was"):
+        val base = blobs(before)
+        val paired = DeltaFile.pairings(before.manifest, base, after.manifest, blobs(after))
+        val was = ordinal(base, t"$prose one")
+        (paired.at(Lira.Hash.text(blobHash(t"$prose two"))) == was, was >= 0)
+
+      . assert(_ == (true, true))
+
+      test(m"Likeness prefers the named counterpart only between records equally alike"):
+        val contents = List(utf8Codepage.encoded(t"$prose one"), utf8Codepage.encoded(other))
+        val store = BlobStream.read(BlobStream.write(contents))
+        val target = Blob(blobHash(t"$prose two"), utf8Codepage.encoded(t"$prose two"))
+        val unlike = ordinal(store, other)
+        val like = ordinal(store, t"$prose one")
+        val found = Winnowing.nearest(store.blobs, List((target, unlike)))
+        (found == List(like), like != unlike, Winnowing.nearest(List(), List((target, Unset))))
+
+      . assert(_ == (true, true, List(Unset)))
 
       val head = utf8Codepage.encoded(t"#!/usr/bin/env lira\nlira 1.0\n\nname example\n##\n")
       val delta = DeltaFile.assemble(head, header, utf8Codepage.encoded(t"body"))

@@ -98,7 +98,7 @@ private def treeRows[entry]
       atomClass: entry => Text,
       detail:    entry => Text,
       marker:    entry => Text )
-    ( split: Text => Optional[Decomposition] )
+    ( split: Text => Optional[KeyParts] )
 :   List[TreeRow] =
 
   val grouped = entries.group { entry => split(key(entry)).let(_.owner).or(t"") }

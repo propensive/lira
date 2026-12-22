@@ -40,9 +40,11 @@ import fulminate.*
 import gastronomy.*
 import gossamer.*
 import hieroglyph.*
+import murmuration.to
 import pneumatic.*
 import revolution.*
-import rudiments.{at, each, exists, filter, flatMap, has, head, map, sort, sweep, to}
+import murmuration.{exists, filter, flatMap, has, map, sweep, to}
+import rudiments.{at, each, head, sort}
 import stratiform.*
 import symbolism.*
 import turbulence.*
@@ -128,11 +130,12 @@ object Lira:
     Lira(Lira.Manifest.decode(tel), tel, compressed)
 
   // Assembles a complete `.lira` file: the blob stream is built from `blobs` (deduplicated and
-  // sorted), compressed, and described by a payload record that replaces whatever `manifest`
-  // carried. Byte-deterministic for fixed inputs and toolchain (§17).
+  // sorted) and described by a payload record that replaces whatever `manifest` carried; what is
+  // compressed is an arrangement of that stream (§8.1). Byte-deterministic for fixed inputs and
+  // toolchain (§17).
   def assemble(manifest: Lira.Manifest, blobs: List[Data]): Data =
     val stream = BlobStream.write(blobs)
-    val compressed = Lira.Payload.compress(stream)
+    val compressed = Lira.Payload.compress(BlobStream.arrange(blobs))
 
     val payload =
       Lira.Manifest.Payload(t"brotli", stream.length.toLong, Lira.Payload.hash(stream))
@@ -773,11 +776,11 @@ object Lira:
       Text(lines.mkString("", "\n", "\n"))
 
   // LiraPayload → Lira.Payload
-  // The compression envelope (§8.1) around the blob stream. The compressed bytes are not part of
-  // any identity: `payload.hash` is the blob-domain hash of the *decompressed* stream (§8.4), so
-  // two files differing only in compressor output carry equal implementation identities. The
-  // declared decompressed length is enforced as a hard limit (↯/a.1.2) and the declared hash is
-  // verified (↯/a.1.5).
+  // The compression envelope (§8.1) around the blob stream. Neither the compressed bytes nor the
+  // order the records are stored in is part of any identity: `payload.hash` is the blob-domain
+  // hash of the canonical stream (§8.4), so two files differing only in compressor output or in
+  // arrangement carry equal implementation identities. The declared decompressed length is
+  // enforced as a hard limit (↯/a.1.2) and the declared hash is verified (↯/a.1.5).
   //
   // pneumatic's Brotli engine materializes the whole stream to decode it, so the length cap is
   // currently enforced on the materialized result; when a streaming Brotli decoder lands, this is
@@ -785,6 +788,10 @@ object Lira:
   object Payload:
 
     def compress(blobStream: Data): Data = blobStream.compress[Brotli]
+
+    // The envelope of a blob stream: an arrangement of it, compressed.
+    def pack(blobStream: Data): Data raises Lira.Error =
+      compress(BlobStream.arrange(BlobStream.read(blobStream).blobs.map(_.data)))
 
     def hash(blobStream: Data): Lira.Hash = Lira.Hash(Lira.Hash.Domain.Blob, blobStream)
 
@@ -796,9 +803,13 @@ object Lira:
         abort(Lira.Error(Reason.MalformedPayload(t"the payload does not decompress")))
 
       if result.length.toLong != length then abort(Lira.Error(Reason.PayloadLength(length)))
-      if hash(result) != declaredHash then abort(Lira.Error(Reason.PayloadHash))
 
-      result
+      // What was stored is an arrangement of the stream; the stream is what is hashed, and what
+      // every reader is given.
+      val stream = BlobStream.canonical(result)
+      if hash(stream) != declaredHash then abort(Lira.Error(Reason.PayloadHash))
+
+      stream
 
   // LiraRealm → Lira.Realm
   object Realm:

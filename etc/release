@@ -6,7 +6,7 @@
 name       lira
 title      lira
 
-build      lira.core.compile
+build      lira.cli.compile
 launcher   lira.launcher
 
 # The publication homes Burdock matches the classpath against by SHA-256, so that a library on

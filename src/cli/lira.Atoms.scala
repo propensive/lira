@@ -71,7 +71,7 @@ private val knownDisciplines: proscenium.List[Discipline] =
 // How an atom key divides into the thing that owns it and the member it names (§10.4). The spec is
 // explicit that key text is diagnostic, so this — and the grouping in `treeRows` that reads it —
 // is presentation only: nothing about a grade or a comparison depends on it.
-private case class Decomposition(owner: Text, member: Text)
+private case class KeyParts(owner: Text, member: Text)
 
 // The key syntax each discipline mints, by id. `classfile/1` and `jsig/1` append a selector to the
 // owning class's name — `#<name>:<descriptor>` for a method, `.<name>:<descriptor>` for a field
@@ -81,9 +81,9 @@ private case class Decomposition(owner: Text, member: Text)
 // divides them. A discipline not named here decomposes nothing and its atoms list flat, which is
 // what `resource/1` and `opaque/1` want anyway: their keys are paths, not members.
 private def decomposer(discipline: Text, resources: proscenium.List[Lira.Manifest.Resource])
-:   Text => Optional[Decomposition] =
+:   Text => Optional[KeyParts] =
 
-  def jvmSplit(key: Text): Optional[Decomposition] =
+  def jvmSplit(key: Text): Optional[KeyParts] =
     val text = key.s
     val hash = text.indexOf('#')
     val colon = text.indexOf(':')
@@ -93,9 +93,9 @@ private def decomposer(discipline: Text, resources: proscenium.List[Lira.Manifes
     val at = if hash >= 0 then hash else if colon >= 0 then text.lastIndexOf('.', colon) else -1
 
     if at <= 0 then Unset
-    else Decomposition(text.substring(0, at).nn.tt, text.substring(at).nn.tt)
+    else KeyParts(text.substring(0, at).nn.tt, text.substring(at).nn.tt)
 
-  def tastySplit(key: Text): Optional[Decomposition] =
+  def tastySplit(key: Text): Optional[KeyParts] =
     val text = key.s
 
     // The erased signature is parenthesized and always trails, so the dividing `.` is the last one
@@ -104,7 +104,7 @@ private def decomposer(discipline: Text, resources: proscenium.List[Lira.Manifes
     val at = text.lastIndexOf('.', if signature >= 0 then signature else text.length - 1)
 
     if at <= 0 then Unset
-    else Decomposition(text.substring(0, at).nn.tt, text.substring(at + 1).nn.tt)
+    else KeyParts(text.substring(0, at).nn.tt, text.substring(at + 1).nn.tt)
 
   if discipline == ClassfileDiscipline.id || discipline == JsigDiscipline.id then jvmSplit(_)
   else if discipline == TastyDiscipline.id then tastySplit(_)

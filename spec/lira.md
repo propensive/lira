@@ -345,7 +345,7 @@ A release has two identities, serving different purposes:
 - **API identity**: the current snapshot hash — the last entry of `lineage` (§12). Two releases
   with equal snapshots present byte-for-byte identical public APIs. Dependency requirements
   (§13.2) and provider requirements (§9.4, §13.3 rule 7) refer to API identity.
-- **Implementation identity**: `payload.hash` — the hash of the decompressed payload (§8.4). This
+- **Implementation identity**: `payload.hash` — the hash of the blob stream (§8.4). This
   identifies the exact bits of the release and is the correct key for lockfiles, caches,
   reproducibility claims, and attestation.
 
@@ -402,19 +402,34 @@ deliberately reserves none: an increment ([`increment.md`](increment.md)) has no
 
 ### 8.1 Compression Envelope
 
-The payload is a single Brotli stream. The compressed bytes contribute to **no identity** of
-§6:
-`payload.hash` (§8.4), the snapshot (§12.1) and every signature (§15.2) cover the
-_decompressed_ blob stream, directly or transitively, so two files differing only in
-compressor output are the same release. A producer MUST be **self-deterministic** — the same
-toolchain over the same blob stream MUST emit the same compressed bytes, with the toolchain
-recorded in the manifest (§14) — but no particular encoder's output is normative across
-producers: cross-implementation bit-reproduction of a `.lira` file requires the same producer
-toolchain (§17). Readers MUST enforce `payload.length` (the declared decompressed size, §14)
-as a hard limit during decompression and MUST reject a payload whose decompressed length is
-not exactly the declared value (**↯/a.1.2**) — the upper bound is what bounds
-decompression-bomb exposure. A payload whose compressed bytes do not decode as a Brotli stream
-is malformed (**↯/a.1.39**).
+The payload is a single Brotli stream, and what it decompresses to is an **arrangement** of
+the blob stream (§8.2): the blob stream's records, each exactly once, **in any order**. A
+reader obtains the blob stream from an arrangement by recomputing each record's hash and
+sorting, and every rule of this specification that speaks of the blob stream speaks of that
+result.
+
+Neither the compressed bytes nor the order of the arrangement contributes to any identity of
+§6: `payload.hash` (§8.4), the snapshot (§12.1) and every signature (§15.2) cover the blob
+stream, directly or transitively, so two files differing only in compressor output, or only in
+the order their records are stored in, are the same release. A producer MUST be
+**self-deterministic** — the same toolchain over the same blob stream MUST emit the same
+compressed bytes, with the toolchain recorded in the manifest (§14) — but no particular
+encoder's output, and no particular arrangement, is normative across producers:
+cross-implementation bit-reproduction of a `.lira` file requires the same producer toolchain
+(§17). Readers MUST enforce `payload.length` (the declared decompressed size, §14, which is
+the blob stream's length and equally any arrangement's) as a hard limit during decompression
+and MUST reject a payload whose decompressed length is not exactly the declared value
+(**↯/a.1.2**) — the upper bound is what bounds decompression-bomb exposure. A payload whose
+compressed bytes do not decode as a Brotli stream is malformed (**↯/a.1.39**).
+
+The order is left to the producer because it is where the size of a file is decided, and no
+one order is best. A compressor encodes a record cheaply when it has lately seen one like it,
+and hash order — the order of the blob stream — scatters like records at random: a file
+holding several sections, whose corresponding items differ by a little (§9.3, §9.5), then pays
+for each almost in full. Producers SHOULD arrange a payload so that records sharing content
+are stored near one another — by the paths that refer to them, or by a measure of their
+content that needs no names — and are free to improve on whatever they do, since nothing a
+reader computes depends on it.
 
 A release MAY also be transferred as an **increment** relative to a release the receiver
 already holds ([`increment.md`](increment.md)): a file carrying this manifest verbatim and a
@@ -426,7 +441,7 @@ compressed bytes provides for.
 
 ### 8.2 Blob Stream
 
-The decompressed payload is the **blob stream**: a sequence of records, each of the form
+The **blob stream** is a sequence of records, each of the form
 
 ```text
 record = uvarint(length) ++ bytes
@@ -434,11 +449,13 @@ record = uvarint(length) ++ bytes
 
 where `uvarint` is unsigned LEB128. Each record's bytes constitute one blob. The blob's identity
 is `hash("lira/1:blob", bytes)`. A record whose length prefix is not a well-formed uvarint, or
-which overruns the end of the stream, renders the payload malformed (**↯/a.1.39**). Records MUST be
-sorted in ascending bytewise order of their blob hashes, and no two records may have equal
-hashes (**↯/a.1.3**). Blob hashes are not stored in
-the stream: a reader recomputes them while scanning, and this recomputation is the integrity
-check. A blob referenced anywhere in the manifest or in a metadata blob that is absent from the
+which overruns the end of the stream, renders the payload malformed (**↯/a.1.39**). The records
+of the blob stream are in ascending bytewise order of their blob hashes, and no two records
+may have equal hashes (**↯/a.1.3**): an arrangement (§8.1) holding two records of one hash is
+invalid, and so is anything else offered as a blob stream — the result of an increment
+([`increment.md`](increment.md) §7), say — whose records are not sorted and unique. Blob
+hashes are not stored: a reader recomputes them while scanning, and this recomputation is the
+integrity check. A blob referenced anywhere in the manifest or in a metadata blob that is absent from the
 stream renders the file invalid (**↯/a.1.4**); unreferenced blobs are permitted but producers
 SHOULD NOT emit them.
 
@@ -466,8 +483,9 @@ would defeat deduplication (§8.2) and the determinism of §17. Blobs remain ins
 
 ### 8.4 Payload Hash
 
-`payload.hash` is `hash("lira/1:blob", decompressed-payload)` — the blob-domain hash of the
-entire decompressed blob stream. A reader MUST verify it after decompression (**↯/a.1.5**).
+`payload.hash` is `hash("lira/1:blob", blob-stream)` — the blob-domain hash of the entire blob
+stream, in its own order (§8.2) whatever order the payload stored it in (§8.1). A reader MUST
+verify it after decompressing the payload and restoring that order (**↯/a.1.5**).
 
 ## 9. Sections
 
@@ -2085,11 +2103,12 @@ file (and, where noted, additional artifacts):
    signature ends verification: the file is unreadable, not judged), decodes the manifest as
    one embedded BinTEL document conforming to the `lira` schema (**↯/a.1.1**), and checks that
    payload bytes follow (§5.1, **↯/a.1.16**);
-1. decompresses the payload within `payload.length` and checks `payload.hash` (§8.4) — a
+1. decompresses the payload within `payload.length`, restores the blob stream from the
+   arrangement it finds (§8.1), and checks `payload.hash` (§8.4) — a
    receiver applying an increment reaches this step's result by reconstruction instead
    ([`increment.md`](increment.md) §7, **↯/a.1.52**, **↯/a.1.55**), having verified the embedded
    manifest (steps 0 and 8) first, and continues identically;
-2. recomputes every blob hash while scanning the stream and checks sortedness and uniqueness
+2. recomputes every blob hash while scanning and checks that no two records share one
    (§8.2), and resolves every referenced blob (§8.3);
 3. checks every tree's path rules and every overlay's minimality (§9.2–§9.3), and recomputes
    every declared derivative hash from the materialized section (§13.6, **↯/a.1.38**);
@@ -2147,10 +2166,10 @@ byte-identical unsigned `.lira` files. To that end: all orderings in this specif
 total (blobs by hash; tree entries by path; atoms by value hash; lineage by history); the
 eight-byte header is a fixed byte string (§5.1); no timestamps exist anywhere in the format;
 atomization is required to be run-independent (§11.2); producers are required to be
-self-deterministic in their compression (§8.1); and the manifest needs no formatting rule at
-all: BinTEL is canonical by construction, and the encoding mode is pinned — external-schema,
-for the manifest and every metadata blob (§5.1, §8.3) — so one semantic model
-has exactly one stored byte sequence.
+self-deterministic in their compression and in the order they store records in (§8.1); and
+the manifest needs no formatting rule at all: BinTEL is canonical by construction, and the
+encoding mode is pinned — external-schema, for the manifest and every metadata blob (§5.1,
+§8.3) — so one semantic model has exactly one stored byte sequence.
 
 Two qualifications bound the claim precisely. _Across_ producer toolchains, what is reproducible
 is the manifest's stored bytes — BinTEL's canonicality is not per-toolchain — and the

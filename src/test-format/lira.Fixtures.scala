@@ -48,7 +48,7 @@ import vacuous.*
 
 import scala.unsafeExceptions.canThrowAny
 import denominative.*
-import denominative.dysasymptotics.{linearAccess, linearSize}
+import proscenium.dysasymptotics.{linearAccess, linearSize}
 import rudiments.sortingAlgorithms.timsort
 
 import monotonous.*
@@ -56,6 +56,9 @@ import strategies.throwUnsafely
 import errorDiagnostics.stackTracesDiagnostics
 import alphabets.hexLowerCase
 import Tel.given
+
+// Test fixtures are a few entries long.
+import proscenium.dysasymptotics.linearEdit
 
 // Releases made to order for tests outside this module, which is compiled without capture
 // checking and so can build them from loose bytes.

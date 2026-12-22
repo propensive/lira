@@ -75,14 +75,16 @@ object DeltaFile:
 
       lines match
         case first :: rest if first == pragma =>
-          def collect(lines: List[Text], fields: Map[Text, Text]): Map[Text, Text] = lines match
+          // A header has a handful of fields, each named once; a field named twice has its
+          // last value.
+          def collect(lines: List[Text], fields: List[(Text, Text)]): Map[Text, Text] = lines match
             case line :: rest => line.cut(t" ", 2) match
-              case key :: value :: Nil => collect(rest, fields.define(key, value.trim))
+              case key :: value :: Nil => collect(rest, (key, value.trim) :: fields.filter(_(0) != key))
               case _                   => abort(DeltaError(t"the header line '$line' is malformed"))
 
-            case _ => fields
+            case _ => fields.to[Map]
 
-          val fields = collect(rest, Map.empty[Text, Text])
+          val fields = collect(rest, List())
 
           def field(name: Text): Text =
             fields.at(name).lest(DeltaError(t"the header lacks a `$name` field"))
@@ -169,10 +171,15 @@ object DeltaFile:
 
   case class Produced(commands: List[Command], kept: Int, skipped: Int, stored: Int, updated: Int)
 
-  // The producer's pairing of target records with base records, by name (increment.md §8): the
-  // record at the same path in the corresponding section's tree, failing that the base's root
-  // tree; a section's tree blob with the base section's; an atoms blob with the base's for the
-  // same discipline. Keyed by the target blob's hash text; values are base ordinals.
+  // The producer's pairing of target records with base records (increment.md §8). A record the
+  // base lacks is paired with the base record most like it in content — the one it shares most
+  // winnowed fingerprints with — whatever either is called, so that a file renamed or moved is
+  // encoded against what it was. Names decide only where content does not: between base records
+  // equally like it, and for a record too small or too changed to share a fingerprint with
+  // any. By name, a record's counterpart is the one at the same path in the corresponding
+  // section's tree, failing that the base's root tree; a section's tree blob's is the base
+  // section's; an atoms blob's is the base's for the same discipline. Keyed by the target
+  // blob's hash text; values are base ordinals.
   def pairings
     ( baseManifest:   Lira.Manifest,
       base:           Blobstore,
@@ -180,19 +187,21 @@ object DeltaFile:
       target:         Blobstore )
   :   Map[Text, Int] raises Lira.Error =
 
-    val ordinals: Map[Text, Int] =
-      base.blobs.fold((Map.empty[Text, Int], 0)): (state, blob) =>
-        (state(0).define(Lira.Hash.text(blob.hash), state(1)), state(1) + 1)
-      . apply(0)
+    val numbered: (List[(Text, Int)], Int) =
+      base.blobs.fold((List[(Text, Int)](), 0)): (state, blob) =>
+        ((Lira.Hash.text(blob.hash), state(1)) :: state(0), state(1) + 1)
 
-    var paired: Map[Text, Int] = Map.empty
+    val ordinals: Map[Text, Int] = numbered(0).to[Map]
+
+    // Filled in place, a pairing at a time, and made a map once at the end.
+    val paired = scala.collection.mutable.LinkedHashMap[Text, Int]()
 
     def pair(targetHash: Data, baseHash: Data): Unit =
       val key = Lira.Hash.text(targetHash)
       val baseKey = Lira.Hash.text(baseHash)
 
-      if key != baseKey && !paired.defines(key) then
-        ordinals.at(baseKey).let { ordinal => paired = paired.define(key, ordinal) }
+      if key != baseKey && !paired.contains(key) then
+        ordinals.at(baseKey).let: ordinal => paired(key) = ordinal
 
     val baseSections = baseManifest.section
     val root = baseSections.head
@@ -224,7 +233,18 @@ object DeltaFile:
       baseManifest.api.seek(_.discipline == api.discipline).let: counterpart =>
         pair(api.atoms.bytes, counterpart.atoms.bytes)
 
-    paired
+    val fresh: List[(Blob, Optional[Int])] =
+      target.blobs.filter { blob => !ordinals.defines(Lira.Hash.text(blob.hash)) }.map: blob =>
+        val key = Lira.Hash.text(blob.hash)
+        val named: Optional[Int] = if paired.contains(key) then paired(key) else Unset
+        (blob, named)
+
+    fresh.zip(Winnowing.nearest(base.blobs, fresh)).each: (entry, found) =>
+      found.let: ordinal => paired(Lira.Hash.text(entry(0).hash)) = ordinal
+
+    var pairs: List[(Text, Int)] = List()
+    paired.foreach: pair => pairs = pair :: pairs
+    pairs.to[Map]
 
   def produce(base: Blobstore, target: Blobstore, pairing: Map[Text, Int], window: Int)
   :   Produced =

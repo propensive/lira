@@ -46,39 +46,34 @@ import filesystemOptions.preserveSymlinks
 import logging.silentLogging
 
 // A named publication, end to end (design/naming.md §4, §5), and its reverse. The zone's visible
-// releases decide what a release is graded against, the algebra decides its version, the writer
-// signs the manifest that carries it, the release's two objects are put, and the name record —
-// put last — is what makes it published. A zone is either this machine's own, worked on in
-// process as a `ZoneNode` that is not serving, or a node spoken to over HTTP.
+// releases decide what a release is graded against, the algebra decides its grade, the release's
+// two objects are put exactly as they were built, and the release record — signed by the writer
+// and put last — is what makes it published. Nothing is written into the release. A zone is
+// either this machine's own, worked on in process as a `ZoneNode` that is not serving, or a node
+// spoken to over HTTP.
 object Publishing:
-  private def blobsOf(release: Lira): List[Data] raises Lira.Error =
-    val stream = Lira.Payload.decompress
-      (release.compressed, release.manifest.payload.length, release.manifest.payload.hash)
-
-    BlobStream.read(stream).blobs.map(_.data)
-
-  // An assigned manifest signed by the writer, as a file again. Signatures the development
-  // release carried were over a manifest without this version, so they do not survive.
-  def signedFile(release: Lira, manifest: Lira.Manifest, writer: NodeKey)
-  :   Data raises Lira.Error =
-
-    val signed = ManifestSigning.sign
-      (manifest.copy(signature = List()), writer.fingerprint, NodeKey.algorithm, NodeKey.scheme,
-       writer.privateKey, writer.publicKey)
-
-    Lira.assemble(signed, blobsOf(release))
-
-  def record(name: Text, view: Names.View, assigned: Lira, head: Text, writer: NodeKey)
+  // The record for a release graded as `derivation` against `predecessor`. Its `previous` is the
+  // head of the zone's own chain for the stream; its `base` is the record it was graded against,
+  // when that is not the same one.
+  def record
+    ( name:        Text,
+      view:        Names.View,
+      release:     Lira,
+      manifest:    Text,
+      stream:      Text,
+      derivation:  Names.Derivation,
+      predecessor: Optional[Names.Record],
+      writer:      NodeKey )
   :   Names.Record =
 
-    val version = assigned.manifest.version.or(Names.first)
-    val snapshot = assigned.manifest.lineage.last.let(Names.hex(_)).or(t"")
-    val envelope = ObjectKey.of(ObjectKey.Domain.PayloadBytes, assigned.compressed).hex
-    val own = view.chains.head
+    val envelope = ObjectKey.of(ObjectKey.Domain.PayloadBytes, release.compressed).hex
+    val previous: Optional[Text] = view.own(stream).let(_.head).let(_.id)
 
-    Names.Record.make(name, version, snapshot, head, Names.hex(assigned.manifest.payload.hash),
-        envelope, own.let(_.head).let(_.id), view.outerHead.let(_.id), own.let(_.zone), now().long,
-        writer)
+    val base: Optional[Text] = predecessor.let: predecessor =>
+      if previous.let(_ == predecessor.id).or(false) then Unset else predecessor.id
+
+    Names.Record.make(name, stream, derivation.api, manifest, Names.hex(release.manifest.payload.hash),
+        envelope, derivation.grade, derivation.satisfies, previous, base, view.zone, now().long, writer)
 
   private def refused(what: Text, reply: Optional[PeerClient.Reply], endpoint: Text)
   :   Unit raises NodeError =
@@ -87,22 +82,44 @@ object Publishing:
       if !reply.ok && reply.status != 503
       then abort(NodeError(t"$endpoint refused $what (${reply.status}): ${reply.text.trim}"))
 
-  // Into this machine's own zone; the node's key signs.
-  def local(node: ZoneNode, release: Lira, name: Text, intent: Names.Intent)
+  // A release's record for a zone, as that zone's view has it: graded against `previous`, the
+  // record of `Names.predecessor` there and its release. A release the zone's own chain already
+  // has is not released twice.
+  private def prepare
+    ( store:    Store,
+      bytes:    Data,
+      name:     Text,
+      view:     Names.View,
+      intent:   Names.Intent,
+      writer:   NodeKey,
+      previous: Optional[(Names.Record, Lira)],
+      where:    Text )
+  :   (Names.Record, Data, Lira) raises Io.Error raises StoreError raises Lira.Error raises NodeError =
+
+    val release = Lira.read(bytes)
+    val predecessor: Optional[Names.Record] = previous.let(_(0))
+    val derivation = Names.assign(name, release, intent, previous)
+    val ingested = store.ingest(bytes)
+
+    if view.own(intent.stream).let(_.records.exists(_.manifest == ingested.manifestHex)).or(false)
+    then abort(NodeError(t"this release is already in $name:${intent.stream}$where"))
+
+    val made = record(name, view, release, ingested.manifestHex, intent.stream, derivation, predecessor, writer)
+    (made, store.fetch(Store.Tier.Manifest, ingested.manifestHex), release)
+
+  // Into this machine's own zone; the node's key signs the record.
+  def local(node: ZoneNode, bytes: Data, name: Text, intent: Names.Intent)
   :   Names.Record raises Io.Error raises StoreError raises Lira.Error raises NodeError =
 
     val view = node.view(name)
 
-    val previous: Optional[Lira] = view.base(intent.onto).let: record =>
-      node.release(record).lest(NodeError(t"${record.reference} cannot be read"))
+    val previous: Optional[(Names.Record, Lira)] = Names.predecessor(view, intent).let: record =>
+      (record, node.release(record).lest(NodeError(t"${record.reference} cannot be read")))
 
-    val manifest = Names.assign(name, release, view, intent, previous)
-    val bytes = signedFile(release, manifest, node.identity)
-    val ingested = node.store.ingest(bytes)
-    val assigned = Lira.read(bytes)
-    val made = record(name, view, assigned, ingested.manifestHex, node.identity)
-    node.publish(made.manifestKey, node.store.fetch(Store.Tier.Manifest, ingested.manifestHex))
-    node.publish(made.envelopeKey, assigned.compressed)
+    val (made, head, release) = prepare(node.store, bytes, name, view, intent, node.identity, previous, t"")
+
+    node.publish(made.manifestKey, head)
+    node.publish(made.envelopeKey, release.compressed)
     val outcome = node.bind(made)
 
     if outcome.status != Http.Created && outcome.status != Http.Ok
@@ -111,27 +128,23 @@ object Publishing:
     made
 
   // Into a node's zone, as one of its writers. The release is kept in the local store as well.
-  def remote
-    ( store: Store, endpoint: Text, writer: NodeKey, release: Lira, name: Text, intent: Names.Intent )
+  def remote(store: Store, endpoint: Text, writer: NodeKey, bytes: Data, name: Text, intent: Names.Intent)
   :   Names.Record raises Io.Error raises StoreError raises Lira.Error raises NodeError =
 
     val view = PeerClient.view(endpoint, name).lest(NodeError(t"no answer from $endpoint"))
 
     def held(key: ObjectKey): Optional[Data] =
-      store.getObject(key).or(PeerClient.fetch(endpoint, key))
+      safely[Io.Error | StoreError](store.getObject(key)).or(PeerClient.fetch(endpoint, key))
 
-    val previous: Optional[Lira] = view.base(intent.onto).let: record =>
-      val lira: Optional[Lira] = held(record.manifestKey).let: head =>
-        held(record.envelopeKey).let { envelope => Lira.read(Names.file(head, envelope)) }
+    def read(record: Names.Record): Optional[Lira] =
+      held(record.manifestKey).let: head =>
+        held(record.envelopeKey).let { envelope => safely[Lira.Error](Lira.read(Names.file(head, envelope))) }
 
-      lira.lest(NodeError(t"${record.reference} cannot be read from $endpoint"))
+    val previous: Optional[(Names.Record, Lira)] = Names.predecessor(view, intent).let: record =>
+      (record, read(record).lest(NodeError(t"${record.reference} cannot be read from $endpoint")))
 
-    val manifest = Names.assign(name, release, view, intent, previous)
-    val bytes = signedFile(release, manifest, writer)
-    val ingested = store.ingest(bytes)
-    val assigned = Lira.read(bytes)
-    val made = record(name, view, assigned, ingested.manifestHex, writer)
-    deliver(endpoint, writer, made, store.fetch(Store.Tier.Manifest, ingested.manifestHex), assigned.compressed)
+    val (made, head, release) = prepare(store, bytes, name, view, intent, writer, previous, t" at $endpoint")
+    deliver(endpoint, writer, made, head, release.compressed)
     made
 
   // The release's two objects, then the record: the commit point (design/naming.md §4).
@@ -143,17 +156,16 @@ object Publishing:
 
     PeerClient.bind(endpoint, made).lay(abort(NodeError(t"no answer from $endpoint"))): reply =>
       if reply.status == 409
-      then abort(NodeError(t"${made.name} gained a release at $endpoint meanwhile; publish again"))
+      then abort(NodeError(t"${made.streamReference} gained a release at $endpoint meanwhile; publish again"))
       else if reply.status == 503
       then abort(NodeError(t"a majority of the zone at $endpoint did not answer; publish again"))
       else if !reply.ok
       then abort(NodeError(t"$endpoint refused the name (${reply.status}): ${reply.text.trim}"))
 
-  // Promotion (design/naming.md §5): a release bound in one zone is bound in a wider one. Where
-  // the wider zone would derive the version it already has, it goes as it is — the same manifest,
-  // byte for byte, under a new record signed by a writer of that zone. Where it would not —
-  // someone else took the version meanwhile — the manifest is assigned again there, the payload
-  // untouched. The second element says which happened: whether the release was re-assigned.
+  // Promotion (design/naming.md §5): a release of one zone is released in a wider one. The file
+  // goes as it is, byte for byte, and the wider zone gets a record of its own, signed by one of
+  // its writers and graded against the head of the stream there. A release the wider zone's
+  // stream already has is left as it is, and its record there is the answer.
   def promote
     ( store:    Store,
       endpoint: Text,
@@ -162,33 +174,13 @@ object Publishing:
       head:     Data,
       envelope: Data,
       intent:   Names.Intent )
-  :   (Names.Record, Boolean) raises Io.Error raises StoreError raises Lira.Error raises NodeError =
+  :   Names.Record raises Io.Error raises StoreError raises Lira.Error raises NodeError =
 
-    val lira = Lira.read(file(record, head, envelope))
+    val bytes = file(record, head, envelope)
     val view = PeerClient.view(endpoint, record.name).lest(NodeError(t"no answer from $endpoint"))
-    val there: Optional[Names.Record] = view.resolve(record.version).let(_.record)
+    val there: Optional[Names.Record] = view.own(record.stream).let(_.records.seek(_.manifest == record.manifest))
 
-    if there.let(_.manifest == record.manifest).or(false) then (there.or(record), false) else
-      def held(key: ObjectKey): Optional[Data] =
-        store.getObject(key).or(PeerClient.fetch(endpoint, key))
-
-      val previous: Optional[Lira] = view.predecessor(record.version).let: before =>
-        val read: Optional[Lira] = held(before.manifestKey).let: head =>
-          held(before.envelopeKey).let { envelope => Lira.read(Names.file(head, envelope)) }
-
-        read.lest(NodeError(t"${before.reference} cannot be read from $endpoint"))
-
-      if Names.fastForward(lira, view, previous) then
-        val own = view.chains.head
-
-        val made = Names.Record.make(record.name, record.version, record.snapshot, record.manifest,
-            record.payload, record.envelope, own.let(_.head).let(_.id), view.outerHead.let(_.id),
-            own.let(_.zone), now().long, writer)
-
-        deliver(endpoint, writer, made, head, envelope)
-        (made, false)
-      else
-        (remote(store, endpoint, writer, lira, record.name, intent), true)
+    there.or(remote(store, endpoint, writer, bytes, record.name, intent.copy(stream = record.stream)))
 
   // The release a record names, as a file: its two objects, joined, read, and compared with the
   // record. Whoever supplied the record and the bytes is trusted for neither.

@@ -54,7 +54,7 @@ import systems.javaBaseSystem
 private def configPathOf(config: Optional[Text])(using cli: Cli): Path on Linux =
   config.let(clientPath(_)).or(unsafely(NodeConfig.defaultPath()))
 
-private val operatorRequired: Text = t"--operator <key-file> is required"
+private val zoneKeyRequired: Text = t"--zone-key <key-file> is required"
 
 private def publicPath(keyFile: Path on Linux): Path on Linux =
   unsafely(t"${keyFile.encode}.pub".as[Path on Linux])
@@ -69,40 +69,51 @@ private def keyGen(file: Text)(using cli: Cli): Exit = command:
   Out.println(t"fingerprint ${key.fingerprint}")
   Exit.Ok
 
-private def nodeAdmit(publicFile: Text, operatorFile: Optional[Text], config: Optional[Text])
+// The zone's key, which must be the one the configuration names: a record signed by any other
+// would be dropped by every node that read it.
+private def zoneKeyOf(settings: NodeConfig, key: NodeKey): NodeKey raises NodeError =
+  val fingerprint: Text = key.fingerprint
+  val named: Optional[Text] = settings.zoneKey.let(NodeKey.fingerprint(_))
+
+  if named != fingerprint
+  then abort(NodeError(t"the configuration's `zone` line does not name the key $fingerprint"))
+
+  key
+
+private def nodeAdmit(publicFile: Text, zoneKeyFile: Optional[Text], config: Optional[Text])
     (using cli: Cli)
 :   Exit = command:
 
   given Stdio = cli.stdio
   val settings = NodeConfig.read(configPathOf(config))
-  val operator = NodeKey.load(clientPath(operatorFile.lest(NodeError(operatorRequired))))
+  val zoneKeyPath = clientPath(zoneKeyFile.lest(NodeError(zoneKeyRequired)))
+  val zoneKey = zoneKeyOf(settings, NodeKey.load(zoneKeyPath))
   val publicKey = NodeKey.loadPublic(clientPath(publicFile))
   val set = Admission.Set.load(settings.admissionFile)
   val fingerprint = NodeKey.fingerprint(publicKey)
   val now = soundness.now().long
 
   val record =
-    Admission.Record.make(Admission.Kind.Admit, fingerprint, publicKey, now, operator, set.zone)
+    Admission.Record.make(Admission.Kind.Admit, fingerprint, publicKey, now, zoneKey)
 
-  val next = set.merge(Admission.Set(List(record)))
-  Admission.Set.save(settings.admissionFile, next)
+  Admission.Set.save(settings.admissionFile, set.merge(Admission.Set(List(record))))
   Out.println(t"admitted $fingerprint")
-  next.zone.let { zone => Out.println(t"zone $zone") }
+  Out.println(t"zone ${zoneKey.fingerprint}")
   Exit.Ok
 
-private def nodeRetire(fingerprint: Text, operatorFile: Optional[Text], config: Optional[Text])
+private def nodeRetire(fingerprint: Text, zoneKeyFile: Optional[Text], config: Optional[Text])
     (using cli: Cli)
 :   Exit = command:
 
   given Stdio = cli.stdio
   val settings = NodeConfig.read(configPathOf(config))
-  val operator = NodeKey.load(clientPath(operatorFile.lest(NodeError(operatorRequired))))
+  val zoneKeyPath = clientPath(zoneKeyFile.lest(NodeError(zoneKeyRequired)))
+  val zoneKey = zoneKeyOf(settings, NodeKey.load(zoneKeyPath))
   val set = Admission.Set.load(settings.admissionFile)
-  if set.zone.absent then abort(NodeError(t"the zone has no genesis record yet"))
   val now = soundness.now().long
 
   val record =
-    Admission.Record.make(Admission.Kind.Retire, fingerprint, Unset, now, operator, set.zone)
+    Admission.Record.make(Admission.Kind.Retire, fingerprint, Unset, now, zoneKey)
 
   Admission.Set.save(settings.admissionFile, set.merge(Admission.Set(List(record))))
   Out.println(t"retired $fingerprint")
@@ -111,35 +122,35 @@ private def nodeRetire(fingerprint: Text, operatorFile: Optional[Text], config: 
 private def nodeList(config: Optional[Text])(using cli: Cli): Exit = command:
   given Stdio = cli.stdio
   val settings = NodeConfig.read(configPathOf(config))
-  val set = Admission.Set.load(settings.admissionFile).verified(settings.operators)
-
-  set.zone.let { zone => Out.println(t"zone $zone") }.or:
-    Out.println(t"zone (none: no genesis record)")
+  val own = nodeKey(settings).fingerprint
+  val set = Admission.Set.load(settings.admissionFile).verified(settings.zoneKey, own)
+  Out.println(t"zone ${set.zone.or(own)}")
+  if settings.zoneKey.absent then Out.println(t"the zone names no key: it is this node's own")
 
   Out.println(t"quorum ${set.quorum} of ${set.members.size}")
   val members: List[Text] = set.members.keys.to[List]
   members.order(_.s).each { member => Out.println(t"member $member") }
   Exit.Ok
 
-private def nodeCommand(arguments: List[Text], operator: Optional[Text], config: Optional[Text])
+private def nodeCommand(arguments: List[Text], zoneKey: Optional[Text], config: Optional[Text])
     (using cli: Cli)
 :   Exit =
 
   given Stdio = cli.stdio
 
   arguments match
-    case List(t"admit", file)         => nodeAdmit(file, operator, config)
-    case List(t"retire", fingerprint) => nodeRetire(fingerprint, operator, config)
+    case List(t"admit", file)         => nodeAdmit(file, zoneKey, config)
+    case List(t"retire", fingerprint) => nodeRetire(fingerprint, zoneKey, config)
     case List(t"ls")                  => nodeList(config)
 
     case _ =>
-      Out.println(t"usage: lira node admit <public-key-file> --operator <key-file>")
-      Out.println(t"       lira node retire <fingerprint> --operator <key-file>")
+      Out.println(t"usage: lira node admit <public-key-file> --zone-key <key-file>")
+      Out.println(t"       lira node retire <fingerprint> --zone-key <key-file>")
       Out.println(t"       lira node ls")
       Exit.Fail(1)
 
 // Loads the node's key, generating one on first use so that `lira serve` can print the
-// fingerprint an operator must admit.
+// fingerprint the zone's key must admit.
 private def nodeKey(settings: NodeConfig)(using Stdio)
 :   NodeKey raises Io.Error raises NodeError =
 
@@ -154,12 +165,14 @@ private def serveNode(config: Optional[Text])(using cli: Cli): Exit = command:
   given Stdio = cli.stdio
   val settings = NodeConfig.read(configPathOf(config))
   val key = nodeKey(settings)
-  val admission = Admission.Set.load(settings.admissionFile).verified(settings.operators)
+  val admission =
+    Admission.Set.load(settings.admissionFile).verified(settings.zoneKey, key.fingerprint)
 
-  if !admission.member(key.fingerprint) then
+  // A zone that names no key is this node's own, and needs no admission.
+  if settings.zoneKey.present && !admission.member(key.fingerprint) then
     val publicKey = publicPath(settings.keyFile).encode
     Out.println(t"lira: this node, ${key.fingerprint}, is not admitted to the zone")
-    Out.println(t"lira: run `lira node admit $publicKey --operator <key-file>`")
+    Out.println(t"lira: run `lira node admit $publicKey --zone-key <key-file>`")
     Exit.Fail(1)
   else
     val node = ZoneNode(Store.default(), key, settings, admission)
@@ -178,7 +191,7 @@ private def serveNode(config: Optional[Text])(using cli: Cli): Exit = command:
     trap:
       case _ =>
         stopped.countDown()
-        SignalResponse.Accept
+        Signal.Response.Accept
 
     import errorDiagnostics.emptyDiagnostics
 
@@ -206,7 +219,7 @@ private def sync(endpoint: Text, config: Optional[Text])(using cli: Cli): Exit =
 
   val settings =
     if path.existent() then NodeConfig.read(path) else
-      NodeConfig(t"127.0.0.1", 0, List(), path, List(endpoint), List(),
+      NodeConfig(t"127.0.0.1", 0, List(), path, List(endpoint), Unset,
           List(), Unset, 10000L, 15000L, 60000L, 268435456L, path)
 
   val key =
@@ -326,16 +339,16 @@ private def localZone(store: Store, path: Path on Linux)(using Stdio)
   def beside(name: Text): Path on Linux = unsafely(t"${dir.encode}/$name".as[Path on Linux])
 
   val base = settings.or:
-    NodeConfig(t"127.0.0.1", NodeConfig.defaultPort, List(), beside(t"node.key"), List(), List(),
+    NodeConfig(t"127.0.0.1", NodeConfig.defaultPort, List(), beside(t"node.key"), List(), Unset,
         List(), Unset, 10000L, 15000L, 60000L, 268435456L, beside(t"admission.tel"))
 
   val key = nodeKey(base)
-  val admission = Admission.Set.load(base.admissionFile).verified(base.operators)
+  val admission = Admission.Set.load(base.admissionFile).verified(base.zoneKey, key.fingerprint)
   ZoneNode(store, key, base.trusting(key.publicKey), admission)
 
 // Publishes a release under a name (design/naming.md §4, §5): the zone's visible releases decide
-// what it is graded against, the algebra decides its version, the writer signs the manifest that
-// carries it, and the name record — put last — is what makes it published.
+// what it is graded against, the algebra decides its grade, the file goes as it was built, and
+// the release record — signed by the writer and put last — is what makes it published.
 private def publishNamed
   ( file:       Text,
     name:       Text,
@@ -349,34 +362,36 @@ private def publishNamed
 
   given Stdio = cli.stdio
   if !Names.validName(name) then abort(NodeError(t"$name is not a name such as example.com/library"))
-  val release = Lira.read(clientPath(file).read[Data])
+  val bytes = clientPath(file).read[Data]
   val settings = settingsAt(configPathOf(config))
 
   val bound: Names.Record = zoneTarget(zone, to, settings) match
     case ZoneTarget.Local =>
-      Publishing.local(localZone(Store.default(), configPathOf(config)), release, name, intent)
+      Publishing.local(localZone(Store.default(), configPathOf(config)), bytes, name, intent)
 
     case ZoneTarget.Remote(endpoint) =>
       val keyFile = writerFile.let(clientPath(_)).or(settings.let(_.keyFile)).lest:
         NodeError(t"--writer <key-file> is required: no node key is configured")
 
-      Publishing.remote(Store.default(), endpoint, NodeKey.load(keyFile), release, name, intent)
+      Publishing.remote(Store.default(), endpoint, NodeKey.load(keyFile), bytes, name, intent)
 
-  Out.println(bound.reference)
-  Out.println(t"record ${bound.id}")
-  Out.println(t"manifest ${bound.manifestKey.text}")
+  describe(bound)
   Exit.Ok
 
-// A reference as it is written: `<name>` or `<name>:<version>`.
-private def referenceOf(text: Text): (Text, Optional[Semver]) raises NodeError = text.cut(t":") match
-  case List(name) if Names.validName(name) =>
-    (name, Unset)
+// What a release record says, as every named command prints it.
+private def describe(record: Names.Record)(using Stdio): Unit =
+  Out.println(record.reference)
+  Out.println(t"stream ${record.stream}")
+  Out.println(t"grade ${Names.gradeText(record.grade)}")
+  Out.println(t"record ${record.id}")
+  Out.println(t"zone ${record.zone.or(t"-")}")
+  Out.println(t"manifest ${record.manifestKey.text}")
+  Out.println(t"payload ${record.payload}")
 
-  case List(name, version) if Names.validName(name) =>
-    (name, Names.version(version).lest(NodeError(t"$version is not a version such as 1.8.7")))
-
-  case _ =>
-    abort(NodeError(t"$text is not a reference such as example.com/library:1.8.7"))
+// A reference as it is written: `<name>`, `<name>:<stream>` or `<name>#<hash>`.
+private def referenceOf(text: Text): (Text, Names.Selector) raises NodeError =
+  Names.reference(text).lest:
+    NodeError(t"$text is not a reference such as example.com/library, example.com/library:lts-1 or example.com/library#1a2b3c4d")
 
 // Resolves a reference through the zones (design/naming.md §2, §7): the nearest zone answers
 // for itself and its ancestors. With `fetching`, the release is brought into the store, checked
@@ -392,14 +407,14 @@ private def resolveName
 :   Exit = command:
 
   given Stdio = cli.stdio
-  val (name, version) = referenceOf(reference)
+  val (name, selector) = referenceOf(reference)
   val pins = clientPath(t"local.tel")
 
   val pin: Optional[Names.Pin] =
     if !pins.existent() then Unset
-    else Names.Pin.parse(pins.read[Data].utf8).seek { pin => pin.name == name && version.let(_ == pin.version).or(false) }
+    else Names.Pin.parse(pins.read[Data].utf8).seek { pin => pin.name == name && selector == Names.Selector.Stream(pin.stream) }
 
-  pin.lay(resolveZones(name, version, reference, zone, from, out, fetching, config)): pin =>
+  pin.lay(resolveZones(name, selector, reference, zone, from, out, fetching, config)): pin =>
     val store = Store.default()
     val bytes = Publishing.pinned(store, pin)
     Out.println(pin.reference)
@@ -416,7 +431,7 @@ private def resolveName
 
 private def resolveZones
   ( name:      Text,
-    version:   Optional[Semver],
+    selector:  Names.Selector,
     reference: Text,
     zone:      Optional[Text],
     from:      Optional[Text],
@@ -441,18 +456,14 @@ private def resolveZones
     case ZoneTarget.Local =>
       node.let(_.view(name)).or(Names.View(List()))
 
-  val resolution = view.resolve(version).lest(NodeError(t"nothing is published as $reference"))
+  val resolution = view.resolve(selector).lest(NodeError(t"nothing is published as $reference"))
   val record = resolution.record
-  Out.println(record.reference)
-  Out.println(t"record ${record.id}")
-  Out.println(t"zone ${record.zone.or(t"-")}")
-  Out.println(t"manifest ${record.manifestKey.text}")
-  Out.println(t"payload ${record.payload}")
+  describe(record)
 
   resolution.displaced.let: displaced =>
     Out.println:
-      t"lira: warning: zone ${displaced.zone.or(t"-")} bound ${displaced.reference} to another "
-      + t"release (record ${displaced.id}) before this one was published; it needs re-assigning"
+      t"lira: warning: ${displaced.reference} in zone ${displaced.zone.or(t"-")} (record ${displaced.id}) "
+      + t"was released before ${record.streamReference} moved on outside it; it needs releasing again"
 
   if fetching then
     val store = Store.default()
@@ -484,7 +495,7 @@ private def promoteName
 :   Exit = command:
 
   given Stdio = cli.stdio
-  val (name, version) = referenceOf(reference)
+  val (name, selector) = referenceOf(reference)
   val settings = settingsAt(configPathOf(config))
 
   val endpoint: Text = zoneTarget(zone, to.or(if zone.absent then settings.let(_.parent).let(_(0)) else Unset), settings) match
@@ -496,23 +507,14 @@ private def promoteName
 
   val node = localZone(Store.default(), configPathOf(config))
 
-  val record = Names.View(List(Names.Chain(node.zone, node.chain(name)))).resolve(version).let(_.record).lest:
+  // Only what this machine's own zone has released is its to promote.
+  val own = Names.View(node.view(name).chains.filter(_.zone == node.zone))
+
+  val record = own.resolve(selector).let(_.record).lest:
     NodeError(t"nothing is published as $reference in the local zone")
 
   val head = node.fetch(record.manifestKey).lest(NodeError(t"the manifest of $reference was not found"))
   val envelope = node.fetch(record.envelopeKey).lest(NodeError(t"the payload of $reference was not found"))
-
-  val (made, reassigned) =
-    Publishing.promote(node.store, endpoint, NodeKey.load(keyFile), record, head, envelope, intent)
-
-  Out.println(made.reference)
-  Out.println(t"record ${made.id}")
-  Out.println(t"manifest ${made.manifestKey.text}")
-
-  if reassigned then
-    Out.println:
-      t"lira: ${record.version} was taken at $endpoint, so the release was assigned ${made.version} "
-      + t"there; its payload is unchanged"
-
+  val made = Publishing.promote(node.store, endpoint, NodeKey.load(keyFile), record, head, envelope, intent)
+  describe(made)
   Exit.Ok
-

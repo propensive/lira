@@ -128,11 +128,12 @@ class ZoneNode
       // it is forgotten, and rebuilt from the records when next read (design/naming.md §9).
       if fresh then key.domain match
         case ObjectKey.Domain.Name =>
-          Names.Record.parse(data.utf8).let { record => Names.invalidate(store, record.name) }
+          Names.Record.parse(data.utf8).let: record =>
+            Names.invalidate(store, admission, record.name, record.stream)
 
         case ObjectKey.Domain.Certificate =>
           Names.Certificate.parse(data.utf8).let(_.record).let(Names.record(store, _)).let: record =>
-            Names.invalidate(store, record.name)
+            Names.invalidate(store, admission, record.name, record.stream)
 
         case _ =>
           ()
@@ -145,11 +146,14 @@ class ZoneNode
 
   def admit(records: Admission.Set): Unit =
     lock.synchronized:
-      val merged = admission.merge(records).verified(config.operators)
+      val merged = admission.merge(records).verified(config.zoneKey, fingerprint)
       admissionRef() = merged
       safely(Admission.Set.save(config.admissionFile, merged))
 
   def learn(peer: Peer): Unit =
+    // A zone's peers are few, so the map is copied to change one.
+    import dysasymptotics.linearEdit
+
     lock.synchronized:
       val known = peers.at(peer.fingerprint)
       val endpoints = (known.let(_.endpoints).or(List()) + peer.endpoints).distinct
@@ -261,15 +265,22 @@ class ZoneNode
 
   // ---- Names (design/naming.md) ---------------------------------------------------------------
 
-  // This zone's chain for a coordinate, and the chains of its ancestors as the parent reports
-  // them; an unreachable parent leaves only what is known here.
-  def chain(name: Text): List[Names.Record] raises Io.Error = Names.chain(store, admission, name)
+  // This zone's chain for a stream of a coordinate, and the chains of its ancestors as the
+  // parent reports them; an unreachable parent leaves only what is known here.
+  def chain(name: Text, stream: Text): List[Names.Record] raises Io.Error =
+    Names.chain(store, admission, name, stream)
 
   private def outer(name: Text): List[Names.Chain] =
     config.parent.let { (url, _) => PeerClient.view(url, name) }.let(_.chains).or(List())
 
-  def view(name: Text): Names.View raises Io.Error =
-    Names.View(Names.Chain(zone, chain(name)) :: outer(name))
+  // The zone's own chains, one for each stream it has, and always one for the main stream, so
+  // that a view's first chain says whose view it is.
+  private def own(name: Text): List[Names.Chain] raises Io.Error =
+    val streams = Names.streams(store, admission, name)
+    val all = if streams.has(Names.mainStream) then streams else Names.mainStream :: streams
+    all.map { stream => Names.Chain(zone, stream, chain(name, stream)) }
+
+  def view(name: Text): Names.View raises Io.Error = Names.View(own(name) + outer(name))
 
   // The release a record names, read back from its two objects — here, or in the parent zone.
   def release(record: Names.Record): Optional[Lira] raises Io.Error raises StoreError =
@@ -278,15 +289,15 @@ class ZoneNode
         safely[Lira.Error](Lira.read(Names.file(head, envelope)))
 
   private def manifests(view: Names.View): List[Lira.Manifest] raises Io.Error raises StoreError =
-    view.resolutions.map { resolution => fetch(resolution.record.manifestKey).let(store.decodeHead(_)) }
-    . compact
+    view.records.map(_.manifestKey).distinct.map { key => fetch(key).let(store.decodeHead(_)) }.compact
 
   private def refuse(status: Http.Status, reason: Text): Outcome = Outcome.text(status, t"$reason\n")
   private def moved(head: Optional[Text]): Outcome = refuse(Http.Conflict, t"head ${head.or(t"-")}")
 
   // Whether this zone would have a record as the next in its chain (design/naming.md §4): from a
-  // writer, of this zone, naming the chain's head, for a release that is held, signed, and of
-  // the version this zone derives for it. `Unset` is assent; anything else is the refusal.
+  // writer, of this zone, naming the chain's head, for a release that is held and is what the
+  // record says, at the grade this zone derives for it. `Unset` is assent; anything else is the
+  // refusal.
   private def objection(record: Names.Record): Optional[Outcome] raises Io.Error raises StoreError =
     if config.writers.seek { key => record.verifies(key) }.absent
     then refuse(Http.Forbidden, t"the record is not signed by a writer for this zone")
@@ -295,40 +306,38 @@ class ZoneNode
       val missing = refuse(Http.BadRequest, t"put the release's manifest and envelope before its name")
 
       release(record).lay(missing): lira =>
-        val ancestors = outer(record.name)
-
-        val dependencies: List[Lira.Manifest] =
-          lira.manifest.dependency.map(_.module).distinct.flatMap { module => manifests(view(module)) }
-
-        val own = chain(record.name)
-        val head: Optional[Text] = own.last.let(_.id)
+        val head: Optional[Text] = chain(record.name, record.stream).last.let(_.id)
 
         if head != record.previous then moved(head) else
-          val all = Names.View(Names.Chain(zone, own) :: ancestors)
-          val predecessor = all.predecessor(record.version)
-          val previous: Optional[Lira] = predecessor.let(release(_))
+          recover:
+            case error: Lira.Error => refuse(Http.BadRequest, t"${error.message}")
+            case error: NodeError  => refuse(Http.BadRequest, t"${error.message}")
 
-          if predecessor.present && previous.absent
-          then refuse(Http.BadRequest, t"the preceding release cannot be read")
-          else
-            recover:
-              case error: Lira.Error => refuse(Http.BadRequest, t"${error.message}")
-              case error: NodeError  => refuse(Http.BadRequest, t"${error.message}")
+          . protect:
+              val all = view(record.name)
+              val expected = Names.expected(record, all)
 
-            . protect:
-                Names.check(record, lira, all, previous, manifests(all) + dependencies)
+              val previous: Optional[(Names.Record, Lira)] = expected.let: expected =>
+                (expected, release(expected).lest(NodeError(t"the preceding release cannot be read")))
 
-                if lira.manifest.signature.nil
-                then abort(NodeError(t"the release's manifest is not signed"))
+              // What the release requires of other modules, each looked up as a coordinate in
+              // this zone and its ancestors, once.
+              val required: List[(Text, Names.View)] =
+                lira.manifest.dependency.map(_.module).distinct.map { module => (module, view(module)) }
 
-                // A promoted release keeps the manifest its first zone signed, byte for byte, so
-                // signatures by keys this zone does not know are left alone; those it does know
-                // must verify.
-                val keyring = ManifestSigning.Keyring(config.writers)
-                val known = lira.manifest.signature.filter { signature => keyring.find(signature.key).present }
-                ManifestSigning.verify(lira.manifest.copy(signature = known), keyring, signing(_))
-                val assent: Optional[Outcome] = Unset
-                assent
+              Names.check(record, lira, previous, manifests(all), required)
+
+              // The manifest is as it was built, so its signatures are its builder's: those by
+              // keys this zone knows must verify, and the rest are left alone. What authorises
+              // the release here is the record's signature, checked above.
+              val keyring = ManifestSigning.Keyring(config.writers)
+              val known = lira.manifest.signature.filter { signature => keyring.find(signature.key).present }
+
+              if !known.nil
+              then ManifestSigning.verify(lira.manifest.copy(signature = known), keyring, signing(_))
+
+              val assent: Optional[Outcome] = Unset
+              assent
 
   // The acceptor's two answers (single-decree Paxos on the slot after the chain's head). A
   // promise carries the record this node has already accepted for the slot, if any, which a
@@ -338,12 +347,14 @@ class ZoneNode
     case Outbid(ballot: Names.Ballot)
     case Given(accepted: Optional[(Names.Ballot, Names.Record)])
 
-  def promise(name: Text, previous: Optional[Text], ballot: Names.Ballot): Promise raises Io.Error =
+  def promise(name: Text, stream: Text, previous: Optional[Text], ballot: Names.Ballot)
+  :   Promise raises Io.Error =
+
     lock.synchronized:
-      val head: Optional[Text] = chain(name).last.let(_.id)
+      val head: Optional[Text] = chain(name, stream).last.let(_.id)
 
       if head != previous then Promise.Moved(head) else
-        val slot = Names.slot(store, name, head)
+        val slot = Names.slot(store, name, stream, head)
         val higher: Optional[Names.Ballot] = slot.promised.let { promised => if promised.exceeds(ballot) then promised else Unset }
 
         higher match
@@ -351,7 +362,7 @@ class ZoneNode
             Promise.Outbid(higher)
 
           case _ =>
-            Names.keep(store, name, slot.copy(promised = ballot))
+            Names.keep(store, name, stream, slot.copy(promised = ballot))
             Promise.Given(slot.accepted.let { (ballot, id) => Names.record(store, id).let((ballot, _)) })
 
   // A vote: this node's signature over the record's id, given once it has checked the record for
@@ -361,16 +372,16 @@ class ZoneNode
 
     objection(record).or:
       lock.synchronized:
-        val head: Optional[Text] = chain(record.name).last.let(_.id)
+        val head: Optional[Text] = chain(record.name, record.stream).last.let(_.id)
 
         if head != record.previous then moved(head) else
-          val slot = Names.slot(store, record.name, head)
+          val slot = Names.slot(store, record.name, record.stream, head)
 
           if slot.promised.let(_.exceeds(ballot)).or(false)
           then refuse(Http.Conflict, t"ballot ${slot.promised.let(_.text).or(t"")}")
           else
             store.putObject(record.key, record.bytes)
-            Names.keep(store, record.name, Names.Slot(head, ballot, (ballot, record.id)))
+            Names.keep(store, record.name, record.stream, Names.Slot(head, ballot, (ballot, record.id)))
             Names.Certificate.vote(record.id, identity)
 
   // A committed record enters the chain. Where the zone has admitted members the certificate is
@@ -382,7 +393,7 @@ class ZoneNode
 
     if admission.members.size > 0 && !certified.or(false) then false else
       lock.synchronized:
-        val own = chain(record.name)
+        val own = chain(record.name, record.stream)
 
         if !own.exists(_.id == record.id) then
           store.getObject(record.manifestKey).let(publish(record.manifestKey, _))
@@ -390,8 +401,8 @@ class ZoneNode
           publish(record.key, record.bytes)
           certificate.let { certificate => publish(certificate.key, certificate.bytes) }
 
-          if own.last.let(_.id) == record.previous then Names.extend(store, own, record)
-          else Names.invalidate(store, record.name)
+          if own.last.let(_.id) == record.previous then Names.extend(store, admission, own, record)
+          else Names.invalidate(store, admission, record.name, record.stream)
 
         true
 
@@ -427,18 +438,19 @@ class ZoneNode
   // moved, as it would have been had it arrived a moment later.
   def bind(record: Names.Record): Outcome raises Io.Error raises StoreError =
     val name = record.name
+    val stream = record.stream
     val bound: Text = t"bound ${record.reference}\nrecord ${record.id}\n"
     val unreachable = refuse(Http.ServiceUnavailable, t"a majority of the zone did not answer")
 
-    if chain(name).exists(_.id == record.id) then Outcome.text(Http.Ok, bound) else
+    if chain(name, stream).exists(_.id == record.id) then Outcome.text(Http.Ok, bound) else
       objection(record).or:
         val previous = record.previous
 
         def attempt(counter: Long, tries: Int): Outcome =
           val ballot = Names.Ballot(counter, fingerprint)
-          val prepare = Lines.bytes(t"previous ${previous.or(t"-")}\nballot ${ballot.text}\n")
+          val prepare = Lines.bytes(t"stream $stream\nprevious ${previous.or(t"-")}\nballot ${ballot.text}\n")
 
-          val mine: Optional[Promise] = if voting then promise(name, previous, ballot) else Unset
+          val mine: Optional[Promise] = if voting then promise(name, stream, previous, ballot) else Unset
           val theirs = ask(t"$prefix/names-prepare/$name", prepare)
 
           val granted: List[Optional[(Names.Ballot, Names.Record)]] =
@@ -458,7 +470,7 @@ class ZoneNode
             val highest = outbid.fold(counter) { (most, ballot) => most.max(ballot.counter) }
 
             if tries > 0 && highest >= counter then attempt(highest + 1, tries - 1)
-            else if mine.let(_.isInstanceOf[Promise.Moved]).or(false) then moved(chain(name).last.let(_.id))
+            else if mine.let(_.isInstanceOf[Promise.Moved]).or(false) then moved(chain(name, stream).last.let(_.id))
             else unreachable
           else
             val prior: Optional[(Names.Ballot, Names.Record)] =
@@ -490,7 +502,7 @@ class ZoneNode
 
               if value.id == record.id then Outcome.text(Http.Created, bound) else moved(value.id)
 
-        attempt(Names.slot(store, name, previous).promised.let(_.counter).or(0L) + 1, 3)
+        attempt(Names.slot(store, name, stream, previous).promised.let(_.counter).or(0L) + 1, 3)
 
   // ---- Gossip and anti-entropy ---------------------------------------------------------------
 
@@ -730,7 +742,9 @@ class ZoneNode
               val previous: Optional[Text] = field(t"previous").let { id => if id == t"-" then Unset else id }
 
               field(t"ballot").let(Names.Ballot.parse(_)).lay(malformed): ballot =>
-                safely[Io.Error](promise(path.skip(14), previous, ballot)).lay(failed):
+                val stream = field(t"stream").or(Names.mainStream)
+
+                safely[Io.Error](promise(path.skip(14), stream, previous, ballot)).lay(failed):
                   case Promise.Moved(head)     => moved(head)
                   case Promise.Outbid(ballot)  => refuse(Http.Conflict, t"ballot ${ballot.text}")
                   case Promise.Given(accepted) => Outcome.text(Http.Ok, Names.Proposal.render(accepted))
@@ -752,7 +766,7 @@ class ZoneNode
             else
               val text = body.utf8
               val certificate = Names.Certificate.parse(text)
-              val record = text.offsetOf(t"name-record 1").let { start => Names.Record.parse(text.skip(start.n0)) }
+              val record = text.offsetOf(Names.Record.pragma).let { start => Names.Record.parse(text.skip(start.n0)) }
 
               record.lay(malformed): record =>
                 safely[Io.Error | StoreError](commit(record, certificate)).lay(failed): committed =>

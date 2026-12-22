@@ -98,11 +98,14 @@ journal and GC.
   by a hash of the raw manifest bytes under its own domain, `lira/1:manifest-bytes` (spec
   §7.1) — which is also what a `Release` record pins (distribution.md §5) and what a
   `Range`-fetched head must be checked against.
-- *Payloads.* `payload.hash` is computed over the **decompressed** stream (spec §8.4), while
-  the stored object is the compressed envelope. The key therefore does not recompute from the
-  stored bytes directly; verification decompresses. This is correct — the envelope
-  participates in no identity (spec §8.1) — but it makes payload verification the one
-  non-trivial `fsck` step.
+- *Payloads.* `payload.hash` is computed over the **blob stream** (spec §8.4), while the
+  stored object is the compressed envelope of an arrangement of it — the same records, in
+  whatever order the producer stored them (spec §8.1). The key therefore does not recompute
+  from the stored bytes directly; verification decompresses and sorts. This is correct —
+  neither the envelope nor the order participates in any identity — but it makes payload
+  verification the one non-trivial `fsck` step. The `lira` tool arranges a payload by
+  likeness of content (`Arrangement`): each record follows the earlier record it shares most
+  with, judged by winnowed fingerprints and without regard to names.
 
 ### 2.3 Whole Payloads *and* Loose Blobs
 
@@ -457,7 +460,7 @@ carries a signature.
   (payloads by decompress-then-hash, §2.2).
 - **`WANT/HAVE`** — the caller names a target payload hash and the blob hashes it already
   holds; the responder streams the missing blobs. This falls out of the format rather than
-  being engineered: a payload is a sorted, duplicate-free sequence of blobs (↯/a.1.3), so the
+  being engineered: a blob stream is a sorted, duplicate-free sequence of blobs (↯/a.1.3), so the
   have-set intersects in one merge pass, and cross-version delta fetch is free because
   successive releases share most blobs. Belongs on streaming transports only; the 1232-byte
   UDP ceiling (distribution.md §6) excludes it from the datagram path.

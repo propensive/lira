@@ -8,7 +8,7 @@ name: CI
 # library of the Proscala release in build.mill, which `proscala_library` installs; without it
 # they run no tests, which counts as a failure.
 #
-# The launcher resolves its libraries (lira, lira-tool) as published coordinates, so every
+# The launcher resolves its libraries (lira, lira-cli, lira-tool) as published coordinates, so every
 # publishing module is published locally first (`__.publishLocal`).
 
 on:

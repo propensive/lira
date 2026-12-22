@@ -59,7 +59,7 @@ Focus languages: **Scala**, **Kotlin**, **TypeScript**, **Rust**; also Java and 
 - [`design/tool.md`](design/tool.md) — the unified `lira` tool: the content-addressed store,
   cache and retention, the command surface, and node roles.
 - [`design/node.md`](design/node.md) — the `lira` node: zones, self-verifying object keys, the
-  set trie, operator-signed admission, quorum writes, gossip and anti-entropy, delegation.
+  set trie, admission signed by the zone's key, quorum writes, gossip and anti-entropy, delegation.
 
 The build tool that consumes and produces `.lira` files is
 [Fury](https://github.com/propensive/fury), with [Fever](https://github.com/propensive/fever)
@@ -79,9 +79,11 @@ today, with its full design — store, cache, and node — in [`design/tool.md`]
 
 The format is six modules: `format`, the language-blind implementation of the specification;
 `derive`, derivative artifacts and release assembly; and the disciplines, in `tasty`, `classfile`,
-`foreign` and `bundle` (an anthology compilation as release input). The tool adds `core`, the
-command surface and the store. All seven are published together as one jar, `dev.propensive:lira`,
-with the plugin contract beside it as `dev.propensive:lira-tool`. `launcher` is the one-line
+`foreign` and `bundle` (an anthology compilation as release input). `core` adds the store, zones
+and their nodes, naming and publication, and increments. Those seven are the library, published
+together as one jar, `dev.propensive:lira`, which a build tool depends on and which brings no
+command line with it. The commands are `cli`, published as `dev.propensive:lira-cli`, and the
+plugin contract is beside them as `dev.propensive:lira-tool`. `launcher` is the one-line
 invocation point, and `test`, with `test-format`, holds the suites. It depends on Soundness alone and is not a
 Pyrocosm application. The Soundness release it builds against is pinned in
 [`etc/refs`](etc/refs), and the tools it runs (fume, flare) in [`etc/tools`](etc/tools).

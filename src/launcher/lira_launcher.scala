@@ -40,7 +40,7 @@ import soundness.*
 // a PUBLISHED coordinate (see `build.mill`), the exact jar bytes on the classpath match the
 // released ones, so `soundness.repackage` rewrites it into an on-demand `Burdock-Require` download
 // rather than inlining its classes. The whole command dispatch lives in `lira.LiraTool.run` in the
-// (published) `core` module.
+// (published) `cli` module.
 // An object with a plain `main` rather than a `@main` method: `LiraTool` declares its use of the
 // global `threads` and `Watcher`, so whatever names it must declare the same, and a top-level
 // definition can carry no `uses` clause. The entry point is still the class `lira.lira`.
