@@ -33,10 +33,11 @@
 package lira
 
 import anticipation.*
+import murmuration.to
 import rudiments.*
 import rudiments.sortingAlgorithms.timsort
 import denominative.size
-import denominative.dysasymptotics.linearSize
+import proscenium.dysasymptotics.linearSize
 import symbolism.*
 
 // A release's API identity (§12.1): the hash of its sorted atom set. The atom set is the union

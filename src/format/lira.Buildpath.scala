@@ -36,24 +36,18 @@ import anticipation.*
 import contingency.*
 import denominative.{nil, size}
 import gossamer.*
+import murmuration.to
 import rudiments.*
 import symbolism.*
 import vacuous.*
 
 import Lira.Error.Reason
-import denominative.dysasymptotics.linearSize
+import proscenium.dysasymptotics.linearSize
 import rudiments.sortingAlgorithms.timsort
 
 object Buildpath:
 
-  // The publication rules for one manifest against the set of already-published releases (the
-  // local registry stand-in until the distribution network exists). A release that fails any of
-  // these is a development release and must stay one.
-  def publishable(manifest: Lira.Manifest, published: List[Lira.Manifest]): Unit raises Lira.Error =
-    // ↯/a.1.17: a published release carries a strictly numeric version.
-    val version = manifest.version.or(abort(Lira.Error(Reason.VersionRequired)))
-    if !Versioning.numeric(version) then abort(Lira.Error(Reason.VersionRequired))
-
+  def tagged(manifest: Lira.Manifest, published: List[Lira.Manifest]): Unit raises Lira.Error =
     // ↯/a.1.42: a tag names exactly one release of its module, forever. A tag carried by any other
     // published release of the module is a reassignment; and a re-signed manifest for the
     // *same* release (the same implementation identity) may add tags but never drop one a
@@ -70,6 +64,16 @@ object Buildpath:
     . each: sibling =>
         sibling.tag.each: tag =>
           if !manifest.tag.has(tag) then abort(Lira.Error(Reason.TagReassigned(tag)))
+
+  // The publication rules for one manifest against the set of already-published releases (the
+  // local registry stand-in until the distribution network exists). A release that fails any of
+  // these is a development release and must stay one.
+  def publishable(manifest: Lira.Manifest, published: List[Lira.Manifest]): Unit raises Lira.Error =
+    // ↯/a.1.17: a published release carries a strictly numeric version.
+    val version = manifest.version.or(abort(Lira.Error(Reason.VersionRequired)))
+    if !Versioning.numeric(version) then abort(Lira.Error(Reason.VersionRequired))
+
+    tagged(manifest, published)
 
     manifest.dependency.each: dependency =>
       // ↯/a.1.18: build pins are development-only; publication requires snapshot requirements. The

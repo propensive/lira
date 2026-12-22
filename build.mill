@@ -19,7 +19,7 @@ object settings:
   // `org.scala-lang` artifact to it, since the pinned libraries name the release each was built
   // with. The fork stays TASTy-compatible across its patch releases, which is what every such
   // pin assumes.
-  val scalaVersion = "3.11.0-162bd4b902a4d7cc-pro-1.6.5"
+  val scalaVersion = "3.11.0-993525155de81015-pro-1.8.1"
 
   // This build's version. A release's version is declared once, by its tag: the release
   // (release.sh in propensive/.github) and a snapshot (snapshot.sh) both name it in
@@ -147,6 +147,22 @@ object settings:
     mvn"dev.propensive:scintillate-server:$soundness",       // the node's HTTP listener
     mvn"dev.propensive:stratiform-core:$soundness",          // TEL rendering and BinTEL
     mvn"dev.propensive:telekinesis-core:$soundness",         // fetching the upgrade manifest
+    mvn"dev.propensive:telekinesis-jvm:$soundness",          // httpBackends.javaNetHttp
+    mvn"dev.propensive:urticose-core:$soundness")            // HttpUrl
+
+  // The library's own share of the list above: what the store, the node and naming need, and
+  // nothing a command line does.
+  def coreDeps(soundness: String) = Seq(
+    mvn"dev.propensive:enigmatic-core:$soundness",           // ML-DSA node, zone and writer keys
+    mvn"dev.propensive:eucalyptus-core:$soundness",          // logging.silentLogging
+    mvn"dev.propensive:galilei-jvm:$soundness",              // the filesystem
+    mvn"dev.propensive:gastronomy-core:$soundness",          // digests
+    mvn"dev.propensive:hieroglyph-core:$soundness",          // charEncoders/charDecoders
+    mvn"dev.propensive:monotonous-core:$soundness",          // alphabets.hexLowerCase
+    mvn"dev.propensive:parasite-core:$soundness",            // a node's concurrent requests to peers
+    mvn"dev.propensive:scintillate-server:$soundness",       // the requests a node answers
+    mvn"dev.propensive:stratiform-core:$soundness",          // TEL rendering and BinTEL
+    mvn"dev.propensive:telekinesis-core:$soundness",         // a node's requests to its peers
     mvn"dev.propensive:telekinesis-jvm:$soundness",          // httpBackends.javaNetHttp
     mvn"dev.propensive:urticose-core:$soundness")            // HttpUrl
 
@@ -286,13 +302,20 @@ object lira extends Project:
     override def scalacOptions = settings.uncheckedOptions ++ settings.predef
     def mvnDeps = Task(Seq(mvn"dev.propensive:anthology-core:${deps.soundness()}"))
 
-  // The `lira` command-line tool (LIRA specification §5.1): the subcommands, the content-addressed
-  // store and the renderings, over the format modules above.
+  // What a tool does with releases, with no command line of its own: the content-addressed
+  // store, zones and their nodes, naming and publication, and increments, over the format modules
+  // above. This is the top of the library a build tool depends on.
   object core extends Component(format, derive, tasty, classfile), Publishing:
+    def mvnDeps = Task(settings.coreDeps(deps.soundness()))
+
+  // The `lira` command-line tool (LIRA specification §5.1): the subcommands and their renderings,
+  // over the library. Released on its own, as `dev.propensive:lira-cli`, so that depending on the
+  // library brings no command line, no daemon and no terminal with it.
+  object cli extends Component(library), Publishing:
     def mvnDeps = Task(settings.soundnessDeps(deps.soundness()))
 
-  // What is released: ONE jar, `dev.propensive:lira`, holding the classes of the seven modules
-  // above. They stay separate modules because they compile under different options (`format`,
+  // The library, as it is released: ONE jar, `dev.propensive:lira`, holding the classes of the
+  // seven modules above `cli`, and nothing of the command line. They stay separate modules because they compile under different options (`format`,
   // `derive`, `tasty` and `bundle` without capture checking), and each is still published locally,
   // as `lira-<module>`, only because Mill requires a publishing module's `moduleDeps` to publish;
   // none of those coordinates is released, and nothing should depend on one. This module has no
@@ -337,6 +360,7 @@ object lira extends Project:
   object launcher extends Component():
     def mvnDeps = Task:
       Seq(mvn"dev.propensive:lira:${library.publishVersion()}",
+          mvn"dev.propensive:lira-cli:${cli.publishVersion()}",
           mvn"dev.propensive:lira-tool:${tool.publishVersion()}")
         ++ settings.soundnessDeps(deps.soundness())
 
@@ -368,7 +392,7 @@ object lira extends Project:
       mvn"org.scala-lang:scala3-compiler_3:${settings.scalaVersion}",
       mvn"org.scala-lang:scala3-tasty-inspector_3:${settings.scalaVersion}"))
 
-  object test extends Component(library):
+  object test extends Component(library, cli):
     // `test-format` is not a `PublishModule`, so it cannot be a `Component` dependency; it joins
     // the assembly (and `runTests`'s classpath) through these instead.
     override def compileModuleDeps = Seq(`test-format`)
@@ -392,7 +416,7 @@ object lira extends Project:
 // snapshot` publishes an unreleased build for a dependent repository to pin.
 object release extends Module:
   def modules: Seq[PublishModule] =
-    Seq(lira.library, lira.tool)
+    Seq(lira.library, lira.cli, lira.tool)
 
   private def withDescriptors(source: os.Path, target: os.Path, entries: Seq[(String, os.Path)])
   :   Unit =

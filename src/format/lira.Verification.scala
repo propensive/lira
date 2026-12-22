@@ -36,12 +36,13 @@ import anticipation.*
 import contingency.*
 import denominative.{nil, size}
 import gossamer.*
+import murmuration.to
 import rudiments.*
 import symbolism.*
 import vacuous.*
 
 import Lira.Error.Reason
-import denominative.dysasymptotics.linearSize
+import proscenium.dysasymptotics.linearSize
 
 // Verification is re-execution of the construction, bottom-up (§16). `install` performs the
 // language-blind steps every consumer runs: payload decompression and hashing (1), blob-stream
@@ -228,7 +229,8 @@ object Verification:
     computed match
       case (_, root) :: rest =>
         (declared.keys + root.keys).each: id =>
-          if declared.at(id).or(Set()) != root.at(id).or(Set())
+          val none = Set[(Text, Atom.Class, Text)]()
+          if declared.at(id).or(none) != root.at(id).or(none)
           then abort(Lira.Error(Reason.AtomsMismatch(id)))
 
         rest.each: (section, other) =>

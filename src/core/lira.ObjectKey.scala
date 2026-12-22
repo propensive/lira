@@ -52,7 +52,7 @@ object ObjectKey:
     // The self-verifying tiers, in their wire domains; `Store.Tier.Payload` has none.
     def ofTier(tier: Store.Tier): Optional[Domain] = all.seek(_.tier == tier)
 
-  enum Domain(val text: Text, val tier: Store.Tier):
+  enum Domain(val text: Text, val tier: Store.Tier) derives Discernible:
     case ManifestBytes extends Domain(t"lira/1:manifest-bytes", Store.Tier.Manifest)
     case PayloadBytes  extends Domain(t"lira/1:payload-bytes",  Store.Tier.PayloadBytes)
     case Blob          extends Domain(t"lira/1:blob",           Store.Tier.Blob)
@@ -80,6 +80,6 @@ object ObjectKey:
         Domain.parse(text.keep(colon.n0)).let: domain =>
           ObjectKey(domain, hex)
 
-case class ObjectKey(domain: ObjectKey.Domain, hex: Text):
+case class ObjectKey(domain: ObjectKey.Domain, hex: Text) derives Discernible:
   def text: Text = t"${domain.text}:$hex"
   def verify(data: Data): Boolean = ObjectKey.hash(domain, data).serialize[Hex] == hex

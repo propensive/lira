@@ -41,7 +41,8 @@ import gossamer.*
 // By-name rather than `rudiments.*`: this file indexes a frozen `Data` array by `Int`
 // (`bytesEqual` below), which the wildcard's `Deindex` extension makes unresolvable.
 import revolution.Semver
-import rudiments.{distinct, each, filter, has, map, seek}
+import murmuration.{distinct, filter, has, map}
+import rudiments.{each, seek}
 import stratiform.*
 import symbolism.*
 import turbulence.*

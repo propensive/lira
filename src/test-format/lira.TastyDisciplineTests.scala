@@ -48,6 +48,9 @@ import temporaryDirectories.systemTemporaryDirectory
 import threads.platformThreads
 import dysasymptotics.linearSize
 
+// Test fixtures are a few entries long.
+import proscenium.dysasymptotics.linearEdit
+
 // The `tasty/2` discipline over a real compilation, moved from Soundness's degustation suite with
 // the discipline itself. Skipped where no proscala release is cached to compile the fixture with.
 object TastyDisciplineTests extends Suite(m"LIRA tasty/2 discipline tests"):

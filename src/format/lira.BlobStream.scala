@@ -36,36 +36,48 @@ import anticipation.*
 import contingency.*
 import fulminate.*
 import gossamer.*
+import murmuration.to
 import rudiments.*
 import rudiments.sortingAlgorithms.timsort
 import stratiform.*
 import symbolism.*
+import vacuous.*
 
 import Lira.Error.Reason
 
-// The decompressed payload of a `.lira` file (§8.2): a sequence of `uvarint(length) ++ bytes`
-// records in ascending bytewise order of their blob hashes, with no duplicates. Hashes are never
-// stored: a reader recomputes them while scanning, and that recomputation is the integrity
-// check. Writing is deterministic: any permutation of the same blobs serializes identically.
+// The blob stream of a `.lira` file (§8.2): a sequence of `uvarint(length) ++ bytes` records in
+// ascending bytewise order of their blob hashes, with no duplicates. Hashes are never stored: a
+// reader recomputes them while scanning, and that recomputation is the integrity check. Writing
+// is deterministic: any permutation of the same blobs serializes identically.
+//
+// That is the canonical stream, which every identity is over. What a file *stores* is an
+// arrangement of it (§8.1): the same records, in whatever order its producer found compressed
+// best. `arrange` makes one and `canonical` restores the stream from one.
 object BlobStream:
+  private given Blob is Comparable =
+    (left, right) => Comparison(Blob.compare(left.hash, right.hash))
 
-  def write(blobs: List[Data]): Data =
+  // The distinct blobs, in hash order.
+  private def sorted(blobs: List[Data]): List[Blob] =
     val distinct = scala.collection.mutable.LinkedHashMap[Text, Blob]()
 
     blobs.each: data =>
       val hash = Lira.Hash(Lira.Hash.Domain.Blob, data).bytes
       distinct.getOrElseUpdate(Lira.Hash.text(hash), Blob(hash, data))
 
-    given Blob is Comparable = (left, right) => Comparison(Blob.compare(left.hash, right.hash))
+    distinct.values.to(List).sort
 
-    val sorted: List[Blob] = distinct.values.to(List).sort
-    val lengths: List[Data] = sorted.map: blob => Varint.encode(blob.data.length.toLong)
-    val sizes: List[Int] = sorted.zip(lengths).map: (blob, length) => blob.data.length + length.length
+  private def serialize(blobs: List[Blob]): Data =
+    val lengths: List[Data] = blobs.map: blob => Varint.encode(blob.data.length.toLong)
+
+    val sizes: List[Int] =
+      blobs.zip(lengths).map: (blob, length) => blob.data.length + length.length
+
     val total = sizes.total
     val buffer = Array.allocate[Byte](total)
     var offset = 0
 
-    sorted.zip(lengths).each: (blob, length) =>
+    blobs.zip(lengths).each: (blob, length) =>
       System.arraycopy(Array.unsafeJvm(length), 0, buffer.raw, offset, length.length)
       offset += length.length
       System.arraycopy(Array.unsafeJvm(blob.data), 0, buffer.raw, offset, blob.data.length)
@@ -73,9 +85,61 @@ object BlobStream:
 
     Array.freeze(buffer)
 
+  def write(blobs: List[Data]): Data = serialize(sorted(blobs))
+
+  // The same records as `write` gives, in the order they are to be stored (§8.1).
+  def arrange(blobs: List[Data]): Data = serialize(Arrangement.order(sorted(blobs)))
+
+  // The canonical stream of an arrangement: its records, sorted. Two records with one hash are
+  // as invalid stored as they are in the stream (↯/a.1.3).
+  def canonical(arranged: Data): Data raises Lira.Error =
+    val found = records(arranged)
+    var ordered = true
+    var previous: Optional[Data] = Unset
+
+    found.each: blob =>
+      val before: Optional[Data] = previous
+      before.let: hash => if Blob.compare(hash, blob.hash) >= 0 then ordered = false
+      previous = blob.hash
+
+    if ordered then arranged else
+      val result = found.sort
+      var last: Optional[Data] = Unset
+
+      result.each: blob =>
+        val before: Optional[Data] = last
+
+        before.let: hash =>
+          if Blob.compare(hash, blob.hash) == 0
+          then abort(Lira.Error(Reason.InvalidBlobStream(t"two records have equal hashes")))
+
+        last = blob.hash
+
+      serialize(result)
+
   def read(data: Data): Blobstore raises Lira.Error =
+    val blobs = records(data)
+    var previous: Optional[Data] = Unset
+
+    blobs.each: blob =>
+      val before: Optional[Data] = previous
+
+      before.let: hash =>
+        val order = Blob.compare(hash, blob.hash)
+
+        if order == 0
+        then abort(Lira.Error(Reason.InvalidBlobStream(t"two records have equal hashes")))
+
+        if order > 0
+        then abort(Lira.Error(Reason.InvalidBlobStream(t"records are not in ascending hash order")))
+
+      previous = blob.hash
+
+    Blobstore(blobs)
+
+  // The records of a stream or of an arrangement of one, in the order they are found.
+  private def records(data: Data): List[Blob] raises Lira.Error =
     val blobs = scala.collection.mutable.ListBuffer[Blob]()
-    var previous: Data | Null = null
     var offset = 0
 
     while offset < data.length do
@@ -96,19 +160,7 @@ object BlobStream:
       val content = Array.allocate[Byte](length.toInt)
       System.arraycopy(Array.unsafeJvm(data), decoded.next, content.raw, 0, length.toInt)
       val bytes = Array.freeze(content)
-      val hash = Lira.Hash(Lira.Hash.Domain.Blob, bytes).bytes
-
-      if previous != null then
-        val order = Blob.compare(previous.nn, hash)
-
-        if order == 0
-        then abort(Lira.Error(Reason.InvalidBlobStream(t"two records have equal hashes")))
-
-        if order > 0
-        then abort(Lira.Error(Reason.InvalidBlobStream(t"records are not in ascending hash order")))
-
-      blobs += Blob(hash, bytes)
-      previous = hash
+      blobs += Blob(Lira.Hash(Lira.Hash.Domain.Blob, bytes).bytes, bytes)
       offset = decoded.next + length.toInt
 
-    Blobstore(blobs.to(List))
+    blobs.to(List)

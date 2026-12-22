@@ -156,6 +156,6 @@ private def addFile(store: Store, data: Data)(using Stdio)
         || Lira.Payload.hash(stream) != manifest.payload.hash
     then abort(DeltaError(t"the reconstruction does not match the manifest's payload"))
 
-    val full = DeltaFile.join(List(parsed.head, Lira.Payload.compress(stream)))
+    val full = DeltaFile.join(List(parsed.head, Lira.Payload.pack(stream)))
     val origin = t" from ${base.manifest.module} ${versionOf(base)}"
     report(store.ingest(full), origin)

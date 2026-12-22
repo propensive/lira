@@ -285,12 +285,15 @@ alone is stored or updated. Runs of kept and skipped records are coalesced. Only
 choice — store or update, and against which base record — is the producer's, and this
 section's guidance on it is informative.
 
-The natural priming context for a new record is its predecessor by name: the record at the
-same path in the same section's tree of the base release (LIRA §9.2), the sections
-corresponding by realm and integration; failing that, the record at the same path in the
-base's root section; failing both — a new path, or a renamed one — `store`. A producer with a
-better pairing, from a rename detector, say, is free to use it, since the format constrains
-nothing about which ordinal an `update` names. Where a target record has several candidate
+The best priming context for a new record is the base record most like it, and likeness is a
+matter of content, not of name: a producer SHOULD pair a new record with the base record it
+shares most content with — judged, for instance, by winnowed fingerprints of each — so that a
+file renamed or moved between releases is encoded against what it was. Its predecessor by name
+is the natural choice where content does not decide: the record at the same path in the same
+section's tree of the base release (LIRA §9.2), the sections corresponding by realm and
+integration; failing that, the record at the same path in the base's root section. A record
+like nothing in the base is a `store`. The format constrains nothing about which ordinal an
+`update` names, so a producer is free in all of this. Where a target record has several candidate
 predecessors, one is chosen, deterministically. A producer SHOULD `store` where an `update`
 would not be smaller: an empty predecessor, a predecessor sharing nothing with the successor,
 or a new record already so small that the continuation's framing costs more than it saves.

@@ -44,6 +44,9 @@ import filesystemOptions.overwritePreexisting
 import filesystemOptions.preserveSymlinks
 import logging.silentLogging
 
+// A configuration's lists are a few lines long.
+import dysasymptotics.linearEdit
+
 // Anything that stops a node from starting or a peer exchange from making sense: a config line
 // that does not parse, a key file that is not one, a message that is malformed.
 case class NodeError(detail: Text)(using Diagnostics) extends Error(m"node: $detail"):
@@ -81,7 +84,7 @@ object Lines:
 
       . protect(handle.write(Chain(data)))
 
-// ML-DSA-65 keys for node, operator and writer identities (design/node.md §4), through the
+// ML-DSA-65 keys for node, zone and writer identities (design/node.md §4), through the
 // raw-`Data` face enigmatic gives `ManifestSigning`. Fingerprints are `lira/1:key` hashes of
 // the SPKI encoding, written on the wire as lowercase hex.
 object NodeKey:
@@ -142,7 +145,7 @@ object NodeConfig:
     var advertise = List[Text]()
     var keyFile = child(dir, t"node.key")
     var seeds = List[Text]()
-    var operators = List[Data]()
+    var zoneKey: Optional[Data] = Unset
     var writers = List[Data]()
     var parent: Optional[(Text, Text)] = Unset
     var parentAlias: Optional[Text] = Unset
@@ -188,7 +191,7 @@ object NodeConfig:
         case (t"advertise", value)       => advertise = advertise :+ value
         case (t"key", value)             => keyFile = resolve(value)
         case (t"seed", value)            => seeds = seeds :+ value
-        case (t"operator", value)        => operators = operators :+ NodeKey.loadPublic(resolve(value))
+        case (t"zone", value)            => zoneKey = NodeKey.loadPublic(resolve(value))
         case (t"writer", value)          => writers = writers :+ NodeKey.loadPublic(resolve(value))
         case (t"admission", value)       => admissionFile = resolve(value)
         case (t"parent", value)          => parentLine(value, line)
@@ -198,7 +201,7 @@ object NodeConfig:
         case (t"max-object", value)      => maxObject = number(value, t"size")
         case (keyword, _)                => abort(NodeError(t"unknown setting $keyword"))
 
-    NodeConfig(listen, port, advertise, keyFile, seeds, operators, writers, parent, putTimeout,
+    NodeConfig(listen, port, advertise, keyFile, seeds, zoneKey, writers, parent, putTimeout,
         gossipInterval, syncInterval, maxObject, admissionFile, parentAlias)
 
 case class NodeConfig
@@ -207,7 +210,7 @@ case class NodeConfig
     advertise:      List[Text],
     keyFile:        Path on Linux,
     seeds:          List[Text],
-    operators:      List[Data],
+    zoneKey:        Optional[Data],
     writers:        List[Data],
     parent:         Optional[(Text, Text)],
     putTimeout:     Long,
@@ -220,5 +223,5 @@ case class NodeConfig
   // The same node, with one more key allowed to write: how a machine's own key comes to be a
   // writer of its own zone when it is worked on in process (design/naming.md §2).
   def trusting(writer: Data): NodeConfig =
-    NodeConfig(listen, port, advertise, keyFile, seeds, operators, writer :: writers, parent,
+    NodeConfig(listen, port, advertise, keyFile, seeds, zoneKey, writer :: writers, parent,
         putTimeout, gossipInterval, syncInterval, maxObject, admissionFile, parentAlias)

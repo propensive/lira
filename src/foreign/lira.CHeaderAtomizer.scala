@@ -42,7 +42,7 @@ import vacuous.*
 
 // The canonical encoding writes an explicit element count before every folded sequence
 // (`cheader.md` §6), so `List#size` is genuinely required here; the lists are declaration-sized.
-import denominative.dysasymptotics.linearSize
+import proscenium.dysasymptotics.linearSize
 import denominative.size
 
 // The atomization rules of `cheader/1` (`cheader.md`): one rigid atom per declaration, keyed by

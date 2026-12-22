@@ -122,7 +122,7 @@ val Publish = Subcommand("publish", "publish a file into a zone, by its key or u
 val Fetch = Subcommand("fetch", "fetch an object by its key, or a release by its name, into the store", group = NodeGroup)
 val Promote = Subcommand("promote", "publish a locally named release in a wider zone", group = NodeGroup)
 val Resolve = Subcommand("resolve", "show the release a name and version resolve to", group = NodeGroup)
-val Key = Subcommand("key", "generate a node, operator or writer key (gen)", group = NodeGroup)
+val Key = Subcommand("key", "generate a node, zone or writer key (gen)", group = NodeGroup)
 
 val Install =
   Subcommand("install", "install tab-completions into the shell", group = Housekeeping)
@@ -139,7 +139,7 @@ val HiddenUpgrade =
   Subcommand
    ("upgrade", "replace this executable with the newest release", group = Housekeeping,
     hidden = true)
-val Major = Flag[Unit]("major", false, Nil, "begin a new major series (a fresh lineage)")
+val Major = Flag[Unit]("major", false, Nil, "permit a release that breaks with the one before it")
 val Budget = Flag[Text]("budget", false, Nil, "byte budget for unpinned cached releases")
 val DeltaBlob = Flag[Text]("blob", false, Nil, "also write the delta blob to this path")
 val Output = Flag[Text]("out", false, Nil, "write the delta file, or the fetched object, to this path")
@@ -148,18 +148,19 @@ val Classpath = Flag[Text]("classpath", false, Nil, "dependency classpath for me
 val Only = Flag[Text]("discipline", false, Nil, "restrict the listing to one discipline")
 val Owner = Flag[Text]("owner", false, Nil, "restrict the listing to keys with this prefix")
 val Config = Flag[Text]("config", false, Nil, "the node configuration file (default ~/.config/lira/node.tel)")
-val Operator = Flag[Text]("operator", false, Nil, "the operator key file that signs an admission record")
+val ZoneKey = Flag[Text]("zone-key", false, Nil, "the zone's key file, which signs an admission record")
 val To = Flag[Text]("to", false, Nil, "the URL of the node to publish to (default: the parent zone)")
 val From = Flag[Text]("from", false, Nil, "the URL of the node to fetch from (default: the parent zone)")
 val Writer = Flag[Text]("writer", false, Nil, "the writer key file that signs a publication (default: the node key)")
 val Zone = Flag[Text]("zone", false, Nil, "the zone to publish into or resolve from: local, or the parent's alias")
-val Onto = Flag[Text]("onto", false, Nil, "the series a named release extends, as a major or major.minor")
+val Stream = Flag[Text]("stream", false, Nil, "the stream a named release joins (default: main)")
+val Fork = Flag[Text]("fork", false, Nil, "the release a new stream begins from, as a stream or #<hash>")
 val Patch = Flag[Unit]("patch", false, Nil, "refuse a named release whose API has changed")
 
 // Every flag lira declares that takes a value, and takes exactly one.
 private val valueFlags: List[Flag] =
-  List(Budget, DeltaBlob, Output, Realm, Classpath, Only, Owner, Config, Operator, To,
-      From, Writer, Zone, Onto)
+  List(Budget, DeltaBlob, Output, Realm, Classpath, Only, Owner, Config, ZoneKey, To,
+      From, Writer, Zone, Stream, Fork)
 
 // The POSIX interpreter's own reading of the commandline. `arguments` is the raw list, flags and
 // all, so a command matching an exact arity would fail the moment a flag appeared among them;
@@ -296,7 +297,7 @@ object LiraTool uses parasite.threads, surveillance.Watcher:
 
           rest match
             case Pathname(previous) :: Pathname(next) :: Nil =>
-              execute(diff(previous, next, blob))
+              execute(_root_.lira.diff(previous, next, blob))
 
             case _ => execute(usage(usageHelp(), Exit.Fail(1)))
 
@@ -332,8 +333,8 @@ object LiraTool uses parasite.threads, surveillance.Watcher:
 
         case NodeCmd() :: rest =>
           val config = flagText(Config, t"file")
-          val operator = flagText(Operator, t"key-file")
-          execute(nodeCommand(rest.map(_()), operator, config))
+          val zoneKey = flagText(ZoneKey, t"key-file")
+          execute(nodeCommand(rest.map(_()), zoneKey, config))
 
         case Key() :: gen :: Pathname(file) :: Nil if gen() == t"gen" => execute(keyGen(file.encode))
 
@@ -343,7 +344,8 @@ object LiraTool uses parasite.threads, surveillance.Watcher:
           val config = flagText(Config, t"file")
 
           val zone = flagText(Zone, t"zone")
-          val onto = flagText(Onto, t"series")
+          val stream = flagText(Stream, t"stream")
+          val fork = flagText(Fork, t"release")
           val major = Major().present
           val patch = Patch().present
 
@@ -352,10 +354,10 @@ object LiraTool uses parasite.threads, surveillance.Watcher:
               execute(publishFile(file.encode, to, writer, config))
 
             case Pathname(file) :: name :: Nil =>
-              val series = onto.let(Names.Series.parse(_))
+              val origin = fork.let(Names.Selector.parse(_))
 
-              if onto.present && series.absent then execute(usage(usageHelp(), Exit.Fail(1))) else
-                val intent = Names.Intent(major, patch, series)
+              if fork.present && origin.absent then execute(usage(usageHelp(), Exit.Fail(1))) else
+                val intent = Names.Intent(major, patch, stream.or(Names.mainStream), origin)
                 execute(publishNamed(file.encode, name(), zone, to, writer, intent, config))
 
             case _ =>
@@ -384,7 +386,7 @@ object LiraTool uses parasite.threads, surveillance.Watcher:
           val writer = flagText(Writer, t"key-file")
           val config = flagText(Config, t"file")
           val zone = flagText(Zone, t"zone")
-          val intent = Names.Intent(Major().present, Patch().present, Unset)
+          val intent = Names.Intent(Major().present, Patch().present)
 
           rest match
             case reference :: Nil => execute(promoteName(reference(), zone, to, writer, intent, config))
@@ -464,7 +466,7 @@ private def usage(help: Optional[Help], exit: Exit)(using cli: Cli): Exit =
   Out.println(t"  serve                    nothing; --config names the node file (design/node.md §8)")
   Out.println(t"  sync                     a peer's URL, e.g. http://host:7471")
   Out.println(t"  node                     admit <public-key-file>|retire <fingerprint>|ls; admit and")
-  Out.println(t"                           retire take --operator <key-file>")
+  Out.println(t"                           retire take --zone-key <key-file>")
   Out.println(t"  key                      gen <file>; writes <file> and <file>.pub")
   Out.println(t"  publish                  a file; --to names the node and --writer the key that signs.")
   Out.println(t"                           With a name after it (example.com/library), a .lira file is")

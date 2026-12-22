@@ -36,13 +36,14 @@ import anticipation.*
 import contingency.*
 import fulminate.*
 import gossamer.*
+import murmuration.to
 import prepositional.*
 import rudiments.*
 import stratiform.*
 import turbulence.*
 import vacuous.*
 
-import denominative.dysasymptotics.linearSize
+import proscenium.dysasymptotics.linearSize
 
 // The `capability/1` discipline (hosts.md §5): the discipline of host contracts with no formal
 // carrier. It claims the single tree item at the path `capabilities` — a TEL document under the
